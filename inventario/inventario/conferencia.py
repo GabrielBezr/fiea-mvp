@@ -1,6 +1,8 @@
 """Confronta os bens cadastrados com as leituras de uma sessao (RF07/RF08)."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Optional
 
 
 LOCALIZADO = "localizado"
@@ -35,8 +37,22 @@ METODO_FALTANTE = "FALTANTE"
 METODO_RFID = "RFID"
 METODO_QR = "QR"
 METODO_MANUAL = "MANUAL"
-# RF13: meta de bens localizados pelo radio, em % dos localizados.
+# RF13: meta de bens localizados pelo radio, em % dos bens esperados (Marco 1, secao 4.1).
 META_RFID_PCT = 90.0
+
+# RF11/RF13: linha de base e metas de tempo e custo acordadas com a FIEA (Marco 1, secoes 2 e 4.1).
+# 1 unidade pequena (~1.200 bens): 4 pessoas x 8h/dia x 5 dias = 160 homens-hora.
+# Valor-hora: salario minimo R$ 1.621,00 / 220 h/mes = R$ 7,37/h (7,36818... -> R$ 1.178,91).
+SALARIO_MINIMO_REF = 1621.00
+HORAS_MES_REF = 220
+VALOR_HORA_REF = SALARIO_MINIMO_REF / HORAS_MES_REF
+LINHA_BASE_OPERADORES = 4
+LINHA_BASE_HORAS_DIA = 8.0
+LINHA_BASE_DIAS = 5
+LINHA_BASE_BENS_REF = 1200
+LINHA_BASE_HOMENS_HORA = LINHA_BASE_OPERADORES * LINHA_BASE_HORAS_DIA * LINHA_BASE_DIAS
+LINHA_BASE_CUSTO = round(LINHA_BASE_HOMENS_HORA * VALOR_HORA_REF, 2)
+META_REDUCAO_PCT = 80.0
 
 # Resolucao manual de bem sem EPC: o servidor grava "PAT_<patrimonio>" no lugar do EPC.
 PREFIXO_SEM_EPC = "PAT_"
@@ -291,7 +307,7 @@ def _metodo_da_localizacao(sala_id, criterio, metodos_confirmados):
 
 @dataclass
 class ResumoMetodos:
-    """RF13: de que jeito os bens localizados foram confirmados."""
+    """RF13: distribuicao dos bens por metodo de localizacao frente aos bens esperados."""
     total_bens: int = 0
     localizados: int = 0
     rfid: int = 0
@@ -299,28 +315,34 @@ class ResumoMetodos:
     manual: int = 0
     meta_rfid_pct: float = META_RFID_PCT
 
-    def _pct(self, parte):
-        return round(parte / self.localizados * 100, 1) if self.localizados else 0.0
+    def _pct_esperados(self, parte):
+        return round(parte / self.total_bens * 100, 1) if self.total_bens else 0.0
 
     @property
     def pct_rfid(self):
-        return self._pct(self.rfid)
+        """Percentual de bens esperados lidos por RFID (Marco 1, secao 4.1)."""
+        return self._pct_esperados(self.rfid)
 
     @property
     def pct_qr(self):
-        return self._pct(self.qr)
+        return self._pct_esperados(self.qr)
 
     @property
     def pct_manual(self):
-        return self._pct(self.manual)
+        return self._pct_esperados(self.manual)
+
+    @property
+    def pct_rfid_localizados(self):
+        """Parcela dos bens localizados que veio pelo radio RFID."""
+        return round(self.rfid / self.localizados * 100, 1) if self.localizados else 0.0
 
     @property
     def atingiu_meta(self):
-        return self.localizados > 0 and self.pct_rfid >= self.meta_rfid_pct
+        return self.total_bens > 0 and self.pct_rfid >= self.meta_rfid_pct
 
 
 def resumir_metodos(bens):
-    """Conta os bens LOCALIZADOS por metodo. O percentual e sobre os localizados."""
+    """Conta os bens LOCALIZADOS por metodo; o percentual da meta e sobre os bens esperados."""
     resumo = ResumoMetodos(total_bens=len(bens))
     for bem in bens:
         if bem.situacao != LOCALIZADO:
@@ -333,6 +355,196 @@ def resumir_metodos(bens):
         else:
             resumo.rfid += 1
     return resumo
+
+
+def _parse_instante(valor):
+    if not valor:
+        return None
+    texto = str(valor).strip()
+    if "1969" in texto or "1970" in texto:
+        return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S.%f",
+        "%Y-%m-%dT%H:%M:%S",
+    ):
+        try:
+            return datetime.strptime(texto, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _duracao_valida(duracao_s, inicio=None, fim=None):
+    """Extrai duracao nao negativa em segundos, recorrendo a fim - inicio quando ausente."""
+    if duracao_s is not None:
+        try:
+            valor = int(duracao_s)
+            if valor >= 0:
+                return valor
+        except (ValueError, TypeError):
+            pass
+    dt_ini = _parse_instante(inicio)
+    dt_fim = _parse_instante(fim)
+    if dt_ini and dt_fim:
+        return max(0, int((dt_fim - dt_ini).total_seconds()))
+    return None
+
+
+def _reducao_pct(atual, base):
+    if base <= 0:
+        return 0.0
+    ratio = atual / base
+    pct = round((1.0 - ratio) * 100.0, 1)
+    # Com duracao > 0, evita exibir 100.0% de reducao por arredondamento.
+    if ratio > 0 and pct >= 100.0:
+        return 99.9
+    return pct
+
+
+@dataclass
+class ResumoTempoCusto:
+    """Duracao da sessao e varreduras, homens-hora, custo e reducao vs linha de base."""
+    duracao_sessao_s: Optional[int] = None
+    duracao_varreduras_s: int = 0
+    total_varreduras: int = 0
+    operadores: int = 1
+    valor_hora: float = VALOR_HORA_REF
+    linha_base_hh: float = LINHA_BASE_HOMENS_HORA
+    linha_base_custo: float = LINHA_BASE_CUSTO
+    meta_reducao_pct: float = META_REDUCAO_PCT
+    bens_cobertos: Optional[int] = None
+
+    @property
+    def duracao_efetiva_s(self):
+        if self.duracao_sessao_s is not None and self.duracao_sessao_s > 0:
+            return self.duracao_sessao_s
+        return self.duracao_varreduras_s if self.duracao_varreduras_s > 0 else 0
+
+    @property
+    def usando_soma_varreduras(self):
+        return (self.duracao_sessao_s is None or self.duracao_sessao_s <= 0) and self.duracao_varreduras_s > 0
+
+    @property
+    def tem_medicao(self):
+        return self.duracao_efetiva_s > 0
+
+    @property
+    def tem_comparacao(self):
+        return self.tem_medicao and self.linha_base_hh > 0 and self.linha_base_custo > 0
+
+    @property
+    def _homens_hora_exato(self):
+        return (self.duracao_efetiva_s / 3600.0) * self.operadores
+
+    @property
+    def homens_hora(self):
+        return round(self._homens_hora_exato, 2)
+
+    @property
+    def custo(self):
+        return round(self._homens_hora_exato * self.valor_hora, 2)
+
+    @property
+    def reducao_tempo_pct(self):
+        if not self.tem_comparacao:
+            return 0.0
+        return _reducao_pct(self._homens_hora_exato, self.linha_base_hh)
+
+    @property
+    def reducao_custo_pct(self):
+        if not self.tem_comparacao:
+            return 0.0
+        return _reducao_pct(self._homens_hora_exato * self.valor_hora, self.linha_base_custo)
+
+    @property
+    def economia_custo(self):
+        if not self.tem_comparacao:
+            return 0.0
+        return round(self.linha_base_custo - self.custo, 2)
+
+    @property
+    def atingiu_meta_tempo(self):
+        return self.tem_comparacao and self.reducao_tempo_pct >= self.meta_reducao_pct
+
+    @property
+    def atingiu_meta_custo(self):
+        return self.tem_comparacao and self.reducao_custo_pct >= self.meta_reducao_pct
+
+    @property
+    def meta_hh_max(self):
+        return round(self.linha_base_hh * (1.0 - self.meta_reducao_pct / 100.0), 2)
+
+    @property
+    def meta_custo_max(self):
+        return round(self.linha_base_custo * (1.0 - self.meta_reducao_pct / 100.0), 2)
+
+
+def _campo(obj, chave):
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(chave)
+    try:
+        return obj[chave]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def resumir_tempo_custo(
+    sessao,
+    varreduras,
+    operadores=1,
+    valor_hora=VALOR_HORA_REF,
+    linha_base_hh=LINHA_BASE_HOMENS_HORA,
+    linha_base_custo=LINHA_BASE_CUSTO,
+    meta_reducao_pct=META_REDUCAO_PCT,
+    bens_cobertos=None,
+    bens_ref=LINHA_BASE_BENS_REF,
+):
+    """Totaliza duracao da sessao e das varreduras e calcula homens-hora, custo e reducoes.
+
+    Quando ``bens_cobertos`` e informado, escala a linha de base proporcionalmente
+    a taxa de referencia (``linha_base_hh / bens_ref``, padrao 8 min/bem), mantendo
+    o mesmo criterio em unidades menores, iguais ou maiores que ``bens_ref``.
+    """
+    duracao_sessao = _duracao_valida(
+        _campo(sessao, "duracao_s"),
+        _campo(sessao, "inicio"),
+        _campo(sessao, "fim"),
+    )
+    soma_varreduras = 0
+    for v in varreduras or ():
+        dur_v = _duracao_valida(
+            _campo(v, "duracao_s"),
+            _campo(v, "inicio"),
+            _campo(v, "fim"),
+        )
+        if dur_v:
+            soma_varreduras += dur_v
+
+    valor_hora_f = float(valor_hora)
+    base_hh = float(linha_base_hh)
+    base_custo = float(linha_base_custo)
+    cobertos = None
+    if bens_cobertos is not None and bens_ref:
+        cobertos = max(0, int(bens_cobertos))
+        fator = cobertos / float(bens_ref)
+        base_hh = base_hh * fator
+        base_custo = round(base_hh * valor_hora_f, 2) if cobertos > 0 else 0.0
+
+    return ResumoTempoCusto(
+        duracao_sessao_s=duracao_sessao,
+        duracao_varreduras_s=soma_varreduras,
+        total_varreduras=len(varreduras) if varreduras else 0,
+        operadores=max(1, int(operadores)),
+        valor_hora=valor_hora_f,
+        linha_base_hh=base_hh,
+        linha_base_custo=base_custo,
+        meta_reducao_pct=float(meta_reducao_pct),
+        bens_cobertos=cobertos,
+    )
 
 
 def _sinais_por_nome(salas, nomes_salas):

@@ -225,7 +225,7 @@ class TestConferencia(unittest.TestCase):
         self.assertEqual(bens["313"].metodo, "QR")  # QR vale mais que manual
         self.assertEqual(bens["314"].metodo, "")    # nao localizado: sem metodo
 
-    def test_resumo_de_metodos_conta_so_os_localizados(self):
+    def test_resumo_de_metodos_calcula_percentual_sobre_bens_esperados(self):
         self._bem("310", "Lab A", "ASSET_RADIO")
         self._rfid("S1-v01", "ASSET_RADIO", 80)
         self._bem("311", "Lab A", "ASSET_QR2")
@@ -237,24 +237,42 @@ class TestConferencia(unittest.TestCase):
         resumo = conferencia.resumir_metodos(relatorio.bens)
 
         # O bem 100 do setUp (lido em Lab A e Lab B, vale o cadastro) tambem e RFID.
+        # Sao 8 bens esperados na Unidade 1 (5 do setUp + 3 adicionados) e 4 localizados.
         self.assertEqual((resumo.localizados, resumo.rfid, resumo.qr, resumo.manual), (4, 2, 1, 1))
         self.assertEqual(resumo.total_bens, len(relatorio.bens))
-        self.assertEqual(resumo.pct_rfid, 50.0)
+        self.assertEqual(resumo.pct_rfid, 25.0)
+        self.assertEqual(resumo.pct_qr, 12.5)
+        self.assertEqual(resumo.pct_manual, 12.5)
+        self.assertEqual(resumo.pct_rfid_localizados, 50.0)
         self.assertFalse(resumo.atingiu_meta)
 
     def test_meta_de_90_por_cento_de_rfid(self):
-        def bem(metodo):
-            return conferencia.BemConferido("1", "", "", "Sala", LOCALIZADO, metodo=metodo)
+        def bem(metodo, situacao=LOCALIZADO):
+            return conferencia.BemConferido("1", "", "", "Sala", situacao, metodo=metodo)
 
         noventa = conferencia.resumir_metodos([bem("RFID")] * 9 + [bem("QR")])
         self.assertEqual(noventa.pct_rfid, 90.0)
+        self.assertEqual(noventa.pct_rfid_localizados, 90.0)
         self.assertTrue(noventa.atingiu_meta)
 
         abaixo = conferencia.resumir_metodos([bem("RFID")] * 8 + [bem("QR"), bem("MANUAL")])
+        self.assertEqual(abaixo.pct_rfid, 80.0)
         self.assertFalse(abaixo.atingiu_meta)
+
+        # 9 de 10 localizados vieram por RFID (90% dos localizados), mas ha 20 bens
+        # esperados na unidade -> 45% dos esperados, logo nao atinge a meta do Marco 1.
+        com_nao_localizados = conferencia.resumir_metodos(
+            [bem("RFID")] * 9 + [bem("QR")] + [bem("", NAO_LOCALIZADO)] * 10
+        )
+        self.assertEqual(com_nao_localizados.localizados, 10)
+        self.assertEqual(com_nao_localizados.total_bens, 20)
+        self.assertEqual(com_nao_localizados.pct_rfid, 45.0)
+        self.assertEqual(com_nao_localizados.pct_rfid_localizados, 90.0)
+        self.assertFalse(com_nao_localizados.atingiu_meta)
 
         vazio = conferencia.resumir_metodos([])
         self.assertEqual(vazio.pct_rfid, 0.0)
+        self.assertEqual(vazio.pct_rfid_localizados, 0.0)
         self.assertFalse(vazio.atingiu_meta)
 
     def test_resolucoes_nao_entram_como_epc_nao_cadastrado(self):
@@ -406,6 +424,141 @@ class TestConferencia(unittest.TestCase):
     def test_sessao_inexistente_e_informada(self):
         with self.assertRaises(SessaoNaoEncontrada):
             conferir_sessao(self.conexao, "inexistente")
+
+
+class TestTempoCusto(unittest.TestCase):
+    """Testes dos indicadores de tempo, homens-hora, custo e reducao (RF11/RF13)."""
+
+    def test_constantes_linha_de_base_marco_1(self):
+        self.assertEqual(conferencia.LINHA_BASE_HOMENS_HORA, 160.0)
+        self.assertEqual(conferencia.LINHA_BASE_CUSTO, 1178.91)
+        self.assertEqual(round(conferencia.VALOR_HORA_REF, 2), 7.37)
+        self.assertEqual(conferencia.META_REDUCAO_PCT, 80.0)
+
+    def test_sessao_encerrada_8h_bate_com_estimativa_do_marco_1(self):
+        sessao = {"duracao_s": 8 * 3600}
+        varreduras = [{"duracao_s": 1800}, {"duracao_s": 1200}]
+
+        resumo = conferencia.resumir_tempo_custo(sessao, varreduras)
+
+        self.assertTrue(resumo.tem_medicao)
+        self.assertFalse(resumo.usando_soma_varreduras)
+        self.assertEqual(resumo.duracao_efetiva_s, 28800)
+        self.assertEqual(resumo.duracao_varreduras_s, 3000)
+        self.assertEqual(resumo.total_varreduras, 2)
+        self.assertEqual(resumo.homens_hora, 8.0)
+        self.assertEqual(resumo.custo, 58.95)
+        self.assertEqual(resumo.reducao_tempo_pct, 95.0)
+        self.assertEqual(resumo.reducao_custo_pct, 95.0)
+        self.assertEqual(resumo.economia_custo, 1119.96)
+        self.assertTrue(resumo.atingiu_meta_tempo)
+        self.assertTrue(resumo.atingiu_meta_custo)
+        self.assertEqual(resumo.meta_hh_max, 32.0)
+        self.assertEqual(resumo.meta_custo_max, 235.78)
+
+    def test_limiar_da_meta_de_80_por_cento(self):
+        no_limite = conferencia.resumir_tempo_custo({"duracao_s": 32 * 3600}, [])
+        self.assertEqual(no_limite.homens_hora, 32.0)
+        self.assertEqual(no_limite.custo, 235.78)
+        self.assertEqual(no_limite.reducao_tempo_pct, 80.0)
+        self.assertEqual(no_limite.reducao_custo_pct, 80.0)
+        self.assertTrue(no_limite.atingiu_meta_tempo)
+        self.assertTrue(no_limite.atingiu_meta_custo)
+
+        acima = conferencia.resumir_tempo_custo({"duracao_s": 33 * 3600}, [])
+        self.assertEqual(acima.homens_hora, 33.0)
+        self.assertEqual(acima.reducao_tempo_pct, 79.4)
+        self.assertFalse(acima.atingiu_meta_tempo)
+        self.assertFalse(acima.atingiu_meta_custo)
+
+    def test_sessao_em_aberto_usa_soma_das_varreduras_e_limita_arredondamento(self):
+        sessao = {"inicio": "2026-10-26 10:00:00", "fim": None, "duracao_s": None}
+        varreduras = [
+            {"duracao_s": 120},
+            {"inicio": "2026-10-26 10:05:00", "fim": "2026-10-26 10:08:00", "duracao_s": None},
+        ]
+
+        resumo = conferencia.resumir_tempo_custo(sessao, varreduras)
+
+        self.assertTrue(resumo.tem_medicao)
+        self.assertTrue(resumo.usando_soma_varreduras)
+        self.assertEqual(resumo.duracao_efetiva_s, 300)
+        self.assertEqual(resumo.duracao_varreduras_s, 300)
+        self.assertEqual(resumo.homens_hora, 0.08)
+        # 5 minutos frente a 160h daria 99.95% -> evita arredondar para 100.0%.
+        self.assertEqual(resumo.reducao_tempo_pct, 99.9)
+        self.assertEqual(resumo.reducao_custo_pct, 99.9)
+        self.assertTrue(resumo.atingiu_meta_tempo)
+        self.assertTrue(resumo.atingiu_meta_custo)
+
+    def test_sessao_sem_duracao_ou_com_fim_1969_nao_gera_medicao(self):
+        sessao = {
+            "inicio": "2026-10-26 10:00:00",
+            "fim": "1969-12-31 21:00:00",
+            "duracao_s": -100,
+        }
+
+        resumo = conferencia.resumir_tempo_custo(sessao, [])
+
+        self.assertFalse(resumo.tem_medicao)
+        self.assertFalse(resumo.usando_soma_varreduras)
+        self.assertEqual(resumo.duracao_efetiva_s, 0)
+        self.assertEqual(resumo.homens_hora, 0.0)
+        self.assertEqual(resumo.custo, 0.0)
+        self.assertEqual(resumo.reducao_tempo_pct, 0.0)
+        self.assertEqual(resumo.reducao_custo_pct, 0.0)
+        self.assertEqual(resumo.economia_custo, 0.0)
+        self.assertFalse(resumo.atingiu_meta_tempo)
+        self.assertFalse(resumo.atingiu_meta_custo)
+
+    def test_calcula_duracao_por_inicio_e_fim_e_respeita_operadores(self):
+        sessao = {"inicio": "2026-10-26 08:00:00", "fim": "2026-10-26 10:00:00", "duracao_s": None}
+
+        resumo = conferencia.resumir_tempo_custo(sessao, [], operadores=2)
+
+        self.assertEqual(resumo.duracao_efetiva_s, 7200)
+        self.assertEqual(resumo.homens_hora, 4.0)
+        self.assertEqual(resumo.custo, round(4.0 * conferencia.VALOR_HORA_REF, 2))
+        self.assertTrue(resumo.atingiu_meta_tempo)
+
+    def test_linha_de_base_proporcional_escala_para_unidades_menores_e_maiores(self):
+        # Unidade pequena / teste de bancada (6 bens -> base proporcional de 0,80 h-h = 48 min).
+        rapido = conferencia.resumir_tempo_custo({"duracao_s": 31}, [], bens_cobertos=6)
+        self.assertTrue(rapido.tem_comparacao)
+        self.assertAlmostEqual(rapido.linha_base_hh, 0.8, places=4)
+        self.assertEqual(rapido.linha_base_custo, 5.89)
+        self.assertEqual(rapido.reducao_tempo_pct, 98.9)
+        self.assertTrue(rapido.atingiu_meta_tempo)
+        self.assertTrue(rapido.atingiu_meta_custo)
+
+        # Mesmo teste de 6 bens, mas lento (15 min -> 68,8% < 80%: nao atinge).
+        lento = conferencia.resumir_tempo_custo({"duracao_s": 900}, [], bens_cobertos=6)
+        self.assertEqual(lento.reducao_tempo_pct, 68.8)
+        self.assertFalse(lento.atingiu_meta_tempo)
+        self.assertFalse(lento.atingiu_meta_custo)
+
+        # Referencia exata (1.200 bens -> 160 h-h e R$ 1.178,91).
+        ref = conferencia.resumir_tempo_custo({"duracao_s": 8 * 3600}, [], bens_cobertos=1200)
+        self.assertEqual(ref.linha_base_hh, 160.0)
+        self.assertEqual(ref.linha_base_custo, 1178.91)
+        self.assertEqual(ref.custo, 58.95)
+        self.assertEqual(ref.reducao_tempo_pct, 95.0)
+        self.assertTrue(ref.atingiu_meta_tempo)
+
+        # Unidade maior (3.000 bens -> base proporcional de 400 h-h; 40h atinge 90% de reducao).
+        grande = conferencia.resumir_tempo_custo({"duracao_s": 40 * 3600}, [], bens_cobertos=3000)
+        self.assertAlmostEqual(grande.linha_base_hh, 400.0, places=4)
+        self.assertEqual(grande.reducao_tempo_pct, 90.0)
+        self.assertTrue(grande.atingiu_meta_tempo)
+        self.assertTrue(grande.atingiu_meta_custo)
+
+        # Sem bens cobertos: ainda mede duracao/custo, mas nao avalia reducao artificial.
+        sem_bens = conferencia.resumir_tempo_custo({"duracao_s": 120}, [], bens_cobertos=0)
+        self.assertTrue(sem_bens.tem_medicao)
+        self.assertFalse(sem_bens.tem_comparacao)
+        self.assertEqual(sem_bens.reducao_tempo_pct, 0.0)
+        self.assertFalse(sem_bens.atingiu_meta_tempo)
+        self.assertFalse(sem_bens.atingiu_meta_custo)
 
 
 if __name__ == "__main__":

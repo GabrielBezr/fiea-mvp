@@ -34,7 +34,7 @@ flowchart TD
         Antena -->|RF 902-928 MHz| Tags["Etiquetas RFID nos Bens"]
         Tags -->|`s18`| Antena["Antena Circular UHF Integrada"]
         Antena --> AppAndroid["App FieaColeta (Android/Java)"]
-        Camera["Câmera Traseira"] -->|QR Code / Resolução RF10| AppAndroid
+        Camera["Câmera Traseira"] -->|QR Code / Pendências| AppAndroid
         AppAndroid --> ArmazenamentoLocal["Memória Flash / CSVs Offline"]
     end
 
@@ -72,7 +72,7 @@ flowchart TD
 ### 3. Varredura Rápida de Campo (Inventário)
 * **Inventário por unidade:** a unidade é escolhida numa lista vinda do PC e a sessão mostra todas as salas dela, com quantas já foram varridas. O operador varre sala por sala até completar a unidade.
 * Operação com gatilho físico lendo dezenas de tags por segundo.
-* **Deduplicação Inteligente (RF06):** Consolida centenas de leituras brutas em registros únicos por etiqueta, gravando a contagem de respostas, a intensidade do sinal (**RSSI**) e as janelas de horário.
+* **Deduplicação Inteligente:** Consolida centenas de leituras brutas em registros únicos por etiqueta, gravando a contagem de respostas, a intensidade do sinal (**RSSI**) e as janelas de horário.
 
 ### 4. Monitoramento Visual de Conexão Wi-Fi
 * Indicador visual em tempo real em ambas as pontas:
@@ -99,6 +99,7 @@ flowchart TD
   * 🔷 **Sala Indeterminada:** Bens lidos em mais de uma sala sem como decidir em qual estão; o operador precisa procurá-los.
   * 🔵 **Tags Sobrando:** Etiquetas lidas no ambiente que não possuem cadastro patrimonial.
 * **Sala Provável (salas vizinhas):** quando a mesma etiqueta é lida em mais de uma sala, vale, nesta ordem: a confirmação em campo (QR ou manual); o sinal claramente mais forte, comparado só entre salas varridas com a mesma técnica e potência; e, no empate, a sala do cadastro. Um bem lido só fora da sala dele, com a sala dele ainda sem varredura, fica como Sala Indeterminada. A tabela mostra o RSSI de cada sala e a sala provável; o CSV traz as colunas `Sala_Provavel`, `Criterio` e `Sinal_Por_Sala`.
+* **Indicadores de Cobertura e Desempenho:** Painel resumido de cobertura por método de leitura (RFID, QR Code e conferência manual) e estimativa de tempo, esforço em homens-hora e custo frente a uma linha de base de referência.
 * **Filtros Dinâmicos e Busca Instantânea:** Localize itens em segundos por patrimônio, descrição ou sala.
 
 ### 8. Exportações Oficiais
@@ -137,7 +138,7 @@ fiea-mvp/
 │   │   ├── servidor.py             # Servidor Web (Flask), API REST e páginas HTML
 │   │   ├── conferencia.py          # Algoritmo de cruzamento e auditoria
 │   │   ├── importador.py           # Ingestão e validação de coletas offline
-│   │   ├── etiquetagem.py          # Importação dos vínculos EPC ↔ patrimônio (RF03)
+│   │   ├── etiquetagem.py          # Importação dos vínculos EPC ↔ patrimônio
 │   │   ├── leitor_csv.py           # Parser de cabeçalhos e deduplicação de leituras
 │   │   └── esquema.py              # Tabelas do banco de dados SQLite
 │   └── requirements.txt            # Dependências Python necessárias

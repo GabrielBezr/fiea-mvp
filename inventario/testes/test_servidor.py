@@ -6,6 +6,7 @@ import io
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -730,6 +731,193 @@ class TestAssociacaoTagEBens(unittest.TestCase):
             self.assertIn("alternarMascaraEndereco", html, f"alternarMascaraEndereco ausente em {rota}")
             self.assertIn("••••••••••", html, f"Mascara do token ausente em {rota}")
             self.assertIn("••••••••••••••••", html, f"Mascara do endereco ausente em {rota}")
+
+
+@unittest.skipUnless(TEM_FLASK, "Flask não instalado (use o .venv do servidor)")
+class TestIndicadoresRelatorio(unittest.TestCase):
+    """RF11/RF13: cobertura RFID sobre bens esperados (P2) e indicadores de tempo e custo (P3)."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._temp.cleanup)
+        self._db_original = servidor.CAMINHO_DB
+        servidor.CAMINHO_DB = Path(self._temp.name) / "teste.db"
+        self.addCleanup(setattr, servidor, "CAMINHO_DB", self._db_original)
+
+        self.con = esquema.conectar(servidor.CAMINHO_DB)
+        self.addCleanup(self.con.close)
+        self.con.execute("INSERT INTO sala (unidade, nome) VALUES ('UFAL', 'Lab A')")
+        self.sala_id = self.con.execute("SELECT id FROM sala").fetchone()["id"]
+        self.cliente = servidor.app.test_client()
+
+    def test_formatar_moeda_e_decimal(self):
+        self.assertEqual(servidor.formatar_moeda(1178.91), "R$ 1.178,91")
+        self.assertEqual(servidor.formatar_moeda(58.95), "R$ 58,95")
+        self.assertEqual(servidor.formatar_moeda(-12.5), "-R$ 12,50")
+        self.assertEqual(servidor.formatar_moeda(None), "R$ 0,00")
+        self.assertEqual(servidor.formatar_decimal(8.0, 2), "8,00")
+        self.assertEqual(servidor.formatar_decimal(95.0, 1), "95,0")
+        self.assertEqual(servidor.formatar_decimal(160.0, 0), "160")
+
+    def test_relatorio_exibe_indicadores_p3_e_cobertura_p2_para_sessao_encerrada(self):
+        # 10 bens esperados na sala varrida (base proporcional: 80 min = 1,33 h-h).
+        # 9 lidos por RFID -> 90,0% dos esperados (meta RFID atingida).
+        # Sessao de 10 min (600s) -> 87,5% de reducao vs. base manual (meta >= 80% atingida).
+        for i in range(1, 11):
+            self.con.execute(
+                "INSERT INTO bem (patrimonio, descricao, sala_esperada_id, epc, importado_em) "
+                "VALUES (?, ?, ?, ?, '2026-10-26')",
+                (str(i), f"Bem {i}", self.sala_id, f"EPC_{i:02d}"),
+            )
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio, fim, duracao_s) "
+            "VALUES ('S_10M', 'UFAL', 'Ana', '2026-10-26 08:00:00', '2026-10-26 08:10:00', 600)"
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, fim, duracao_s, "
+            "arquivo_origem, importado_em, linhas_brutas) "
+            "VALUES ('S_10M-v01', 'S_10M', 1, ?, '2026-10-26 08:01:00', '2026-10-26 08:04:00', "
+            "180, 'x.csv', '2026-10-26', 9)",
+            (self.sala_id,),
+        )
+        for i in range(1, 10):
+            self.con.execute(
+                "INSERT INTO leitura (varredura_id, epc, metodo, leituras, primeira_leitura, ultima_leitura) "
+                "VALUES ('S_10M-v01', ?, 'RFID', 3, '2026-10-26 08:01:30', '2026-10-26 08:02:00')",
+                (f"EPC_{i:02d}",),
+            )
+        self.con.commit()
+
+        resposta = self.cliente.get("/relatorio?sessao=S_10M")
+        self.assertEqual(resposta.status_code, 200)
+        html = resposta.get_data(as_text=True)
+
+        # P2: meta calculada sobre bens esperados
+        self.assertIn("Meta RFID ≥ 90%: atingida", html)
+        self.assertIn("90,0%", html)
+        self.assertIn("9 de 10 bens esperados", html)
+
+        # P3: tempo, homens-hora, custo estimado e reducao proporcional (sem sinal negativo duplicado)
+        self.assertIn('id="cardTempoCusto"', html)
+        self.assertIn("Tempo e Custo Estimado", html)
+        self.assertIn("Meta de redução (≥ 80%): atingida", html)
+        self.assertIn("10min", html)
+        self.assertIn("0,17 h-h", html)
+        self.assertIn("R$ 1,23", html)
+        self.assertIn("ref. R$ 7,37/h", html)
+        self.assertIn("87,5%", html)
+        self.assertNotIn("-87,5%", html)
+        self.assertNotIn("RF11", html)
+        self.assertNotIn("RF13", html)
+        self.assertNotIn("salário mínimo", html)
+        self.assertNotIn("Soma das varreduras", html)
+
+    def test_relatorio_sessao_acima_da_base_manual_e_sem_bens_cobertos(self):
+        # 1) Sem bens cadastrados na unidade: exibe duracao/custo e 'Sem bens cobertos' na reducao.
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio, fim, duracao_s) "
+            "VALUES ('S_VAZIA', 'UFAL', 'Ana', '2026-10-26 09:00:00', '2026-10-26 09:02:00', 120)"
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, fim, duracao_s, "
+            "arquivo_origem, importado_em, linhas_brutas) "
+            "VALUES ('S_VAZIA-v01', 'S_VAZIA', 1, ?, '2026-10-26 09:00:00', '2026-10-26 09:02:00', "
+            "120, 'x.csv', '2026-10-26', 0)",
+            (self.sala_id,),
+        )
+        self.con.commit()
+
+        r_vazia = self.cliente.get("/relatorio?sessao=S_VAZIA")
+        self.assertEqual(r_vazia.status_code, 200)
+        html_vazia = r_vazia.get_data(as_text=True)
+        self.assertIn("Sem bens cobertos", html_vazia)
+        self.assertNotIn("Meta de redução", html_vazia)
+
+        # 2) 6 bens na sala (base proporcional: 48 min) feitos em 1h (60 min -> +25,0% acima da base).
+        for i in range(1, 7):
+            self.con.execute(
+                "INSERT INTO bem (patrimonio, descricao, sala_esperada_id, epc, importado_em) "
+                "VALUES (?, ?, ?, ?, '2026-10-26')",
+                (f"L{i}", f"Bem L{i}", self.sala_id, f"EPC_L{i}"),
+            )
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio, fim, duracao_s) "
+            "VALUES ('S_LENTA', 'UFAL', 'Ana', '2026-10-26 10:00:00', '2026-10-26 11:00:00', 3600)"
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, fim, duracao_s, "
+            "arquivo_origem, importado_em, linhas_brutas) "
+            "VALUES ('S_LENTA-v01', 'S_LENTA', 1, ?, '2026-10-26 10:00:00', '2026-10-26 11:00:00', "
+            "3600, 'x.csv', '2026-10-26', 6)",
+            (self.sala_id,),
+        )
+        self.con.commit()
+
+        r_lenta = self.cliente.get("/relatorio?sessao=S_LENTA")
+        self.assertEqual(r_lenta.status_code, 200)
+        html_lenta = r_lenta.get_data(as_text=True)
+        self.assertIn("Meta de redução (≥ 80%): não atingida", html_lenta)
+        self.assertIn("+25,0%", html_lenta)
+        self.assertIn("Acima da base manual", html_lenta)
+
+    def test_relatorio_sessao_aberta_usa_soma_varreduras_e_p2_nao_atinge_com_faltantes(self):
+        hoje = datetime.now().strftime("%Y-%m-%d")
+        # 2 bens esperados; apenas 1 lido por RFID -> 50.0% dos esperados (100% dos localizados).
+        for i in (1, 2):
+            self.con.execute(
+                "INSERT INTO bem (patrimonio, descricao, sala_esperada_id, epc, importado_em) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (str(i), f"Bem {i}", self.sala_id, f"EPC_A{i}", hoje),
+            )
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio) "
+            "VALUES ('S_PARCIAL', 'UFAL', 'Ana', ?)",
+            (f"{hoje} 10:00:00",),
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, fim, duracao_s, "
+            "arquivo_origem, importado_em, linhas_brutas) "
+            "VALUES ('S_PARCIAL-v01', 'S_PARCIAL', 1, ?, ?, ?, 600, 'x.csv', ?, 1)",
+            (self.sala_id, f"{hoje} 10:00:00", f"{hoje} 10:10:00", hoje),
+        )
+        self.con.execute(
+            "INSERT INTO leitura (varredura_id, epc, metodo, leituras, primeira_leitura, ultima_leitura) "
+            "VALUES ('S_PARCIAL-v01', 'EPC_A1', 'RFID', 2, ?, ?)",
+            (f"{hoje} 10:01:00", f"{hoje} 10:02:00"),
+        )
+        self.con.commit()
+
+        resposta = self.cliente.get("/relatorio?sessao=S_PARCIAL")
+        self.assertEqual(resposta.status_code, 200)
+        html = resposta.get_data(as_text=True)
+
+        self.assertIn("Meta RFID ≥ 90%: não atingida", html)
+        self.assertIn("50,0%", html)
+        self.assertIn("1 de 2 bens esperados", html)
+        self.assertIn("Soma das varreduras", html)
+        self.assertIn("10min", html)
+
+    def test_relatorio_sessao_sem_duracao_exibe_aviso_em_tempo_e_custo(self):
+        hoje = datetime.now().strftime("%Y-%m-%d")
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio) "
+            "VALUES ('S_SEM_DUR', 'UFAL', 'Ana', ?)",
+            (f"{hoje} 10:00:00",),
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, arquivo_origem, "
+            "importado_em, linhas_brutas) "
+            "VALUES ('S_SEM_DUR-v01', 'S_SEM_DUR', 1, ?, ?, 'x.csv', ?, 0)",
+            (self.sala_id, f"{hoje} 10:00:00", hoje),
+        )
+        self.con.commit()
+
+        resposta = self.cliente.get("/relatorio?sessao=S_SEM_DUR")
+        self.assertEqual(resposta.status_code, 200)
+        html = resposta.get_data(as_text=True)
+
+        self.assertIn('id="cardTempoCusto"', html)
+        self.assertIn("Sem duração registrada nesta sessão ainda", html)
 
 
 if __name__ == "__main__":

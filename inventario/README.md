@@ -1,7 +1,7 @@
 # Módulo de importação — lado do computador
 
 Recebe os CSV exportados pelo leitor DT50, valida e grava no banco, descartando
-as leituras repetidas da mesma etiqueta dentro da mesma varredura (**RF06**).
+as leituras repetidas da mesma etiqueta dentro da mesma varredura.
 
 Só biblioteca padrão do Python (3.9+). Não precisa instalar nada.
 
@@ -10,19 +10,19 @@ Só biblioteca padrão do Python (3.9+). Não precisa instalar nada.
 ```bash
 cd inventario
 
-python -m inventario salas planilha_de_salas.csv    # RF01, uma vez por unidade
-python -m inventario bens relacao_patrimonial.csv   # RF02, antes de cada inventário
-python -m inventario etiquetagem etiquetagem_*.csv  # RF03, durante a etiquetagem
-python -m inventario importar /pasta/dos/csv        # RF06, a cada varredura
+python -m inventario salas planilha_de_salas.csv    # uma vez por unidade
+python -m inventario bens relacao_patrimonial.csv   # antes de cada inventário
+python -m inventario etiquetagem etiquetagem_*.csv  # durante a etiquetagem
+python -m inventario importar /pasta/dos/csv        # a cada varredura
 python -m inventario resumo                         # o que já está no banco
-python -m inventario conferir ID_DA_SESSAO          # RF07/RF08, após importar os CSV
+python -m inventario conferir ID_DA_SESSAO          # após importar os CSV
 ```
 
 A ordem importa: sem as salas cadastradas, os bens não têm a que ambiente se
 ligar, e o comando `bens` recusa rodar.
 
 O banco fica em `dados/inventario.db` e os CSV originais são preservados em
-`dados/brutos/` (RNF05). Ambos podem ser trocados por `--db` e `--brutos`.
+`dados/brutos/`. Ambos podem ser trocados por `--db` e `--brutos`.
 
 Como tirar os arquivos do aparelho: eles ficam em `/sdcard/XLSFile/` no DT50. Além de
 `leituras_*.csv` e `sessao_*.csv`, o app grava `pendencias_<sessao>_v<nn>.csv` com as
@@ -33,7 +33,7 @@ trocar isso por um envio pela rede depois não mexe em nada aqui dentro.
 
 ## Cadastro do administrador
 
-### Salas e tags de referência (RF01)
+### Salas e tags de referência
 
 Uma linha por tag. A sala nasce da combinação unidade + nome, então não há
 arquivo separado de salas:
@@ -44,9 +44,9 @@ Casa da Industria,Lab de Informatica 1,centro,E2801160REF0100
 Casa da Industria,Lab de Informatica 1,canto_ne,E2801160REF0101
 ```
 
-O modelo da seção 7.3 previa uma tag por sala; como são cinco (4 cantos +
-centro), a tag virou tabela própria. O comando avisa sobre salas com menos de 5
-tags — não é erro de cadastro, é etiquetagem incompleta.
+Como cada sala pode ter cinco tags (4 cantos + centro), as tags ficam em tabela
+própria. O comando avisa sobre salas com menos de 5 tags — não é erro de cadastro,
+é etiquetagem incompleta.
 
 **Essa planilha não precisa ser digitada.** A aba **Salas** do aplicativo gera um
 arquivo com exatamente este cabeçalho: o operador lê a tag (ou o QR dela),
@@ -67,7 +67,7 @@ EPC estiver ausente ou não pertencer a uma sala cadastrada na unidade, a
 varredura fica sem sala e o importador informa isso; corrija o cadastro e
 reimporte o CSV para atualizar a associação.
 
-### Relação patrimonial (RF02)
+### Relação patrimonial
 
 ```csv
 patrimonio,descricao,sala esperada,metalico
@@ -78,14 +78,14 @@ A planilha vem da FIEA, não do nosso aplicativo, então o cabeçalho é lido co
 tolerância: acentos, maiúsculas, espaços e sinônimos são normalizados, e
 separador `,` ou `;` é detectado sozinho. `N.º Patrimônio`, `TOMBO` e
 `patrimonio` chegam todos ao mesmo campo. A coluna `metalico` é opcional e serve
-ao planejamento das etiquetas on-metal (risco da seção 5.1).
+ao planejamento das etiquetas on-metal.
 
 **Linha ruim não derruba o arquivo.** As boas entram e as demais viram relatório
-de inconsistências, como a seção 5.1 prevê:
+de inconsistências:
 
 ```
 3 linhas com problema:
-  linha 7: 10006: sala 'Auditório' nao esta cadastrada (RF01)
+  linha 7: 10006: sala 'Auditório' nao esta cadastrada
   linha 8: patrimonio 10002 repetido (ja na linha 3)
   linha 9: sem numero de patrimonio
 ```
@@ -94,10 +94,10 @@ Um bem de sala desconhecida **entra assim mesmo**, sem vínculo, e é apontado:
 cadastrar a sala depois e reimportar a relação conserta o vínculo.
 
 **Reimportar a relação nunca apaga `epc`, `qr_code` nem `metalico`.** Esses campos
-são fruto da campanha de etiquetagem (RF03) e custam voltar sala por sala para
+são fruto da campanha de etiquetagem e custam voltar sala por sala para
 refazer; uma planilha atualizada do patrimônio não pode destruí-los.
 
-### Etiquetagem (RF03)
+### Etiquetagem
 
 Liga o EPC da etiqueta ao número de patrimônio. O arquivo vem da aba
 **Etiquetagem** do aplicativo, que grava cada par assim que ele é salvo:
@@ -128,13 +128,12 @@ anterior se danifica) é permitido, mas fica registrado no relatório em vez de
 acontecer em silêncio.
 
 **Não existe coluna `qr_code`.** O QR impresso carrega o próprio EPC, então
-guardá-lo separado seria gravar o mesmo valor duas vezes. O RF03 do documento
-ainda descreve "EPC e QR code" como se fossem dois dados distintos.
+guardá-lo separado seria gravar o mesmo valor duas vezes.
 
 ## O que a deduplicação faz
 
 Uma varredura de 2 minutos gera centenas de linhas, porque cada etiqueta responde
-muitas vezes. O RF06 colapsa isso em **uma linha por (varredura, etiqueta)**:
+muitas vezes. A importação colapsa isso em **uma linha por (varredura, etiqueta)**:
 
 ```
 181 leituras brutas  ->  31 etiquetas  (150 repetidas descartadas)
@@ -148,25 +147,25 @@ As repetições não somem, viram evidência:
 | `rssi_min`, `rssi_medio`, `rssi_max` | intensidade do sinal |
 | `primeira_leitura`, `ultima_leitura` | janela em que a etiqueta esteve no alcance |
 
-Isso é deliberado. A conciliação (RF07/RF08) e a decisão de em qual sala cada
-etiqueta está vão depender dessas estatísticas; se o importador jogasse as
+Isso é deliberado. A conciliação e a decisão de em qual sala cada
+etiqueta está dependem dessas estatísticas; se o importador jogasse as
 repetições fora, essa informação só voltaria reimportando tudo.
 
 **O escopo da deduplicação é a varredura, nunca a sessão.** A mesma etiqueta lida
-na sala A e na sala B continua sendo dois registros — é disso que o RF08 precisa
-para enxergar leitura cruzada.
+na sala A e na sala B continua sendo dois registros — é disso que o motor de
+conferência precisa para enxergar leitura cruzada.
 
 ## Estrutura
 
 ```
 inventario/
-  esquema.py      tabelas do modelo da seção 7.3
+  esquema.py      tabelas do banco SQLite
   planilha.py     leitura tolerante de .csv e .xlsx do administrador
-  cadastro.py     salas e tags (RF01), relação patrimonial (RF02)
-  etiquetagem.py  vínculo entre EPC e patrimônio (RF03)
-  leitor_csv.py   parser, validação e agregação do RF06
+  cadastro.py     salas, tags de referência e relação patrimonial
+  etiquetagem.py  vínculo entre EPC e patrimônio
+  leitor_csv.py   parser, validação e deduplicação de leituras
   importador.py   grava no banco, arquiva o bruto, trata reimportação
-  conferencia.py  conciliação de bens com leituras por sessão (RF07/RF08)
+  conferencia.py  conciliação de bens com leituras por sessão
   cli.py          linha de comando
 testes/           python -m unittest discover -s testes
 ```
@@ -191,7 +190,7 @@ O caminho testado é CSV, que sai da biblioteca padrão. Para ler `.xlsx`
 diretamente, instale `openpyxl`; sem ele o comando diz isso em vez de estourar
 um erro de importação. Salvar a planilha como CSV no Excel também resolve.
 
-## Conciliação por sessão (RF07/RF08)
+## Conciliação por sessão
 
 Depois de cadastrar salas, importar a relação patrimonial e etiquetagem, e
 importar os CSV de leituras da sessão, rode `python -m inventario resumo` para
@@ -206,7 +205,10 @@ adicional. EPCs lidos que não correspondem a um bem nem a uma tag de referênci
 cadastrada são listados separadamente como não cadastrados. Uma varredura sem
 sala identificada não é usada para atribuir localização.
 
-A planilha final (RF12) é o CSV do relatório (`/relatorio/<sessao>/exportar-csv`, separador `;`,
-com a coluna `Metodo`). Dos indicadores (RF13), o relatório já mostra o método de localização
-(RFID, QR ou Manual) e a meta de 90% de RFID, calculada sobre os bens localizados. Ainda não
-existem os indicadores de tempo e custo (homens-hora, custo por hora e redução do tempo).
+A planilha final é o CSV do relatório (`/relatorio/<sessao>/exportar-csv`, separador `;`,
+com a coluna `Metodo`). O relatório web exibe também dois painéis resumidos:
+- **Cobertura RFID e método de localização:** contagem dos bens localizados por RFID, QR Code e
+  conferência manual, comparada à meta de cobertura RFID sobre o total de bens esperados da unidade.
+- **Tempo e custo estimado:** duração da sessão (ou soma das varreduras enquanto em aberto), esforço
+  em homens-hora, custo estimado de mão de obra e redução percentual frente a uma linha de base
+  configurável de referência do processo manual.
