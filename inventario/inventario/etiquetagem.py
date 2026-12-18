@@ -81,7 +81,7 @@ def importar_etiquetagem(caminho, conexao):
             # digito errado no patrimonio ou relacao desatualizada (secao 5.1).
             relatorio.anotar(
                 numero_linha,
-                f"patrimonio {patrimonio} nao esta na relacao patrimonial (RF02)")
+                f"patrimonio {patrimonio} nao esta na relacao patrimonial")
             continue
 
         dono = conexao.execute(

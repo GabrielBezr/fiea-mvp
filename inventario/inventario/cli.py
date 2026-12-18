@@ -1,8 +1,8 @@
 """Linha de comando do lado do computador.
 
-    python -m inventario salas <planilha>        cadastro de salas e tags (RF01)
-    python -m inventario bens <planilha>         relacao patrimonial (RF02)
-    python -m inventario importar <arquivo|pasta>  CSV do leitor (RF06)
+    python -m inventario salas <planilha>        cadastro de salas e tags
+    python -m inventario bens <planilha>         relacao patrimonial
+    python -m inventario importar <arquivo|pasta>  CSV do leitor
     python -m inventario resumo                  o que ja esta no banco
 """
 
@@ -16,7 +16,8 @@ from .cadastro import (
 )
 from .conferencia import (
     FORA_DO_LOCAL, INDETERMINADO, LOCALIZADO, NAO_CADASTRADO, NAO_LOCALIZADO,
-    SEM_COBERTURA, SessaoNaoEncontrada, conferir_sessao,
+    SEM_COBERTURA, SessaoNaoEncontrada, conferir_sessao, resumir_metodos,
+    resumir_tempo_custo,
 )
 from .etiquetagem import (
     EtiquetagemInvalida, bens_sem_etiqueta, importar_etiquetagem, progresso,
@@ -40,22 +41,22 @@ def main(argv=None):
     comandos = analisador.add_subparsers(dest="comando", required=True)
 
     salas = comandos.add_parser(
-        "salas", help="cadastra salas e suas tags de referencia (RF01)")
+        "salas", help="cadastra salas e suas tags de referencia")
     salas.add_argument("caminho", type=Path, help="planilha .csv ou .xlsx")
     salas.add_argument(
         "--minimo-tags", type=int, default=TAGS_POR_SALA,
         help=f"avisa sobre salas com menos tags que isto (padrao: {TAGS_POR_SALA})")
 
     bens = comandos.add_parser(
-        "bens", help="importa a relacao patrimonial (RF02)")
+        "bens", help="importa a relacao patrimonial")
     bens.add_argument("caminho", type=Path, help="planilha .csv ou .xlsx")
 
     etiq = comandos.add_parser(
-        "etiquetagem", help="importa os pares EPC/patrimonio do aparelho (RF03)")
+        "etiquetagem", help="importa os pares EPC/patrimonio do aparelho")
     etiq.add_argument("caminho", type=Path, help="etiquetagem_*.csv do DT50")
 
     importar = comandos.add_parser(
-        "importar", help="importa os CSV de leitura do aparelho (RF06)")
+        "importar", help="importa os CSV de leitura do aparelho")
     importar.add_argument("caminho", type=Path, help="arquivo .csv ou pasta com varios")
     importar.add_argument(
         "--brutos", default=PADRAO_BRUTOS, type=Path,
@@ -65,7 +66,7 @@ def main(argv=None):
         help="nao copia o CSV original para a pasta de brutos")
 
     conferir = comandos.add_parser(
-        "conferir", help="confronta os bens com as leituras de uma sessao (RF07/RF08)")
+        "conferir", help="confronta os bens com as leituras de uma sessao")
     conferir.add_argument("sessao_id", help="id da sessao exibido pelo comando resumo")
 
     comandos.add_parser("resumo", help="mostra o cadastro e as coletas ja importadas")
@@ -286,6 +287,37 @@ def _conferir(args, conexao):
         f"{contagens[SEM_COBERTURA]} sem cobertura, "
         f"{contagens[INDETERMINADO]} com sala indeterminada"
     )
+    metodos = resumir_metodos(relatorio.bens)
+    if metodos.total_bens:
+        status_rfid = "atingida" if metodos.atingiu_meta else "nao atingida"
+        print(
+            f"Cobertura RFID: {metodos.rfid}/{metodos.total_bens} bens esperados "
+            f"({metodos.pct_rfid}% | meta >= {metodos.meta_rfid_pct:g}%: {status_rfid}) | "
+            f"QR: {metodos.qr} | Manual: {metodos.manual}"
+        )
+    sessao_row = conexao.execute(
+        "SELECT inicio, fim, duracao_s FROM sessao WHERE id = ?", (args.sessao_id,)
+    ).fetchone()
+    varreduras_rows = conexao.execute(
+        "SELECT inicio, fim, duracao_s FROM varredura WHERE sessao_id = ?", (args.sessao_id,)
+    ).fetchall()
+    bens_cobertos = len(relatorio.bens) - contagens[SEM_COBERTURA]
+    tc = resumir_tempo_custo(sessao_row, varreduras_rows, bens_cobertos=bens_cobertos)
+    if tc.tem_medicao:
+        if tc.tem_comparacao:
+            status_tc = (
+                "atingida" if tc.atingiu_meta_tempo and tc.atingiu_meta_custo else "nao atingida"
+            )
+            print(
+                f"Tempo e custo estimado: {tc.duracao_efetiva_s}s ({tc.homens_hora:.2f} h-h, "
+                f"R$ {tc.custo:.2f}) | reducao vs manual: {tc.reducao_tempo_pct:.1f}% "
+                f"(meta >= {tc.meta_reducao_pct:g}%: {status_tc})"
+            )
+        else:
+            print(
+                f"Tempo e custo estimado: {tc.duracao_efetiva_s}s ({tc.homens_hora:.2f} h-h, "
+                f"R$ {tc.custo:.2f})"
+            )
     print("\nDetalhe dos bens:")
     for bem in relatorio.bens:
         sala_esperada = bem.sala_esperada or "sem sala esperada"
@@ -321,7 +353,7 @@ def _resumo(conexao):
     print(f"Cadastro: {salas} salas, {tags} tags de referencia, {bens} bens")
     if bens:
         com_epc, total = progresso(conexao)
-        print(f"  {com_epc} de {total} bens etiquetados (RF03)")
+        print(f"  {com_epc} de {total} bens etiquetados")
 
     sem_sala = bens_sem_sala(conexao) if bens else 0
     if sem_sala:

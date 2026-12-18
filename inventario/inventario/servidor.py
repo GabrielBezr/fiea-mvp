@@ -3836,7 +3836,7 @@ HTML_RELATORIO_TEMPLATE = """
                     <div class="d-flex flex-wrap gap-1">
                         {% for v in varreduras %}
                         <span class="chip-sala">
-                            Sala {{ v.sala or 'Não Identificada' }} (v{{ "%02d"|format(v.numero) }} · {{ v.total_etiquetas }} tags)
+                            Sala {{ v.sala or 'Não Identificada' }} (v{{ "%02d"|format(v.numero) }} · {{ v.total_etiquetas }} tags{% if v.duracao_s is not none %} · {{ formatar_duracao(v.duracao_s) }}{% endif %})
                         </span>
                         {% else %}
                         <span class="chip-neutro">Nenhuma varredura registrada</span>
@@ -3918,32 +3918,101 @@ HTML_RELATORIO_TEMPLATE = """
             </div>
         </div>
 
-        <!-- RF13: como os bens localizados foram confirmados (RFID x QR x Manual) -->
+        <!-- Cobertura RFID e método de localização frente aos bens esperados -->
         {% if resumo_metodos %}
         <div class="card mb-4">
             <div class="card-body p-3">
                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                    <div class="fw-semibold">Método de localização dos bens localizados</div>
-                    {% if resumo_metodos.localizados %}
+                    <div class="fw-semibold">Cobertura RFID e método de localização</div>
+                    {% if resumo_metodos.total_bens %}
                     <span class="badge {% if resumo_metodos.atingiu_meta %}badge-localizado{% else %}badge-fora-local{% endif %}">
                         Meta RFID ≥ {{ "%g"|format(resumo_metodos.meta_rfid_pct) }}%: {{ "atingida" if resumo_metodos.atingiu_meta else "não atingida" }}
                     </span>
                     {% endif %}
                 </div>
-                {% if resumo_metodos.localizados %}
-                <div class="progress mb-2" style="height: 1.25rem;">
-                    <div class="progress-bar bg-success" style="width: {{ resumo_metodos.pct_rfid }}%;" title="RFID">{{ resumo_metodos.pct_rfid }}%</div>
+                {% if resumo_metodos.total_bens %}
+                <div class="progress mb-2" style="height: 1.15rem;">
+                    <div class="progress-bar bg-success" style="width: {{ resumo_metodos.pct_rfid }}%;" title="RFID">{% if resumo_metodos.pct_rfid >= 6 %}{{ formatar_decimal(resumo_metodos.pct_rfid, 1) }}%{% endif %}</div>
                     <div class="progress-bar bg-info" style="width: {{ resumo_metodos.pct_qr }}%;" title="QR Code"></div>
                     <div class="progress-bar bg-warning" style="width: {{ resumo_metodos.pct_manual }}%;" title="Manual"></div>
                 </div>
                 <div class="d-flex flex-wrap gap-3 small text-muted">
-                    <span><span class="status-dot online"></span> RFID: <strong>{{ resumo_metodos.rfid }}</strong> ({{ resumo_metodos.pct_rfid }}%)</span>
-                    <span><span class="status-dot" style="background-color: var(--info);"></span> QR Code: <strong>{{ resumo_metodos.qr }}</strong> ({{ resumo_metodos.pct_qr }}%)</span>
-                    <span><span class="status-dot" style="background-color: var(--alerta);"></span> Manual: <strong>{{ resumo_metodos.manual }}</strong> ({{ resumo_metodos.pct_manual }}%)</span>
-                    <span>de {{ resumo_metodos.localizados }} localizados ({{ resumo_metodos.total_bens }} bens esperados)</span>
+                    <span><span class="status-dot online"></span> RFID: <strong>{{ resumo_metodos.rfid }}</strong> ({{ formatar_decimal(resumo_metodos.pct_rfid, 1) }}%)</span>
+                    <span><span class="status-dot" style="background-color: var(--info);"></span> QR Code: <strong>{{ resumo_metodos.qr }}</strong> ({{ formatar_decimal(resumo_metodos.pct_qr, 1) }}%)</span>
+                    <span><span class="status-dot" style="background-color: var(--alerta);"></span> Manual: <strong>{{ resumo_metodos.manual }}</strong> ({{ formatar_decimal(resumo_metodos.pct_manual, 1) }}%)</span>
+                    <span>{{ resumo_metodos.localizados }} de {{ resumo_metodos.total_bens }} bens esperados</span>
                 </div>
                 {% else %}
-                <div class="small text-muted fst-italic">Nenhum bem localizado nesta sessão ainda.</div>
+                <div class="small text-muted fst-italic">Nenhum bem esperado cadastrado nesta unidade.</div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Indicadores resumidos de tempo e custo estimado -->
+        {% if resumo_tempo_custo %}
+        {% set meta_tc_atingida = resumo_tempo_custo.atingiu_meta_tempo and resumo_tempo_custo.atingiu_meta_custo %}
+        <div class="card mb-4" id="cardTempoCusto">
+            <div class="card-body p-3">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <div class="fw-semibold">Tempo e Custo Estimado</div>
+                        {% if resumo_tempo_custo.usando_soma_varreduras %}
+                        <span class="badge bg-light text-primary border" title="Sessão em aberto: cálculo com base na soma das varreduras">Parcial</span>
+                        {% endif %}
+                    </div>
+                    {% if resumo_tempo_custo.tem_comparacao %}
+                    <span class="badge {% if meta_tc_atingida %}badge-localizado{% else %}badge-fora-local{% endif %}">
+                        Meta de redução (≥ {{ "%g"|format(resumo_tempo_custo.meta_reducao_pct) }}%): {{ "atingida" if meta_tc_atingida else "não atingida" }}
+                    </span>
+                    {% endif %}
+                </div>
+                {% if resumo_tempo_custo.tem_medicao %}
+                <div class="row g-3">
+                    <div class="col-lg-3 col-md-6">
+                        <div class="p-2 px-3 bg-light rounded border h-100">
+                            <div class="text-muted small text-uppercase fw-semibold">Duração</div>
+                            <div class="fs-4 fw-bold text-dark my-1">{{ formatar_duracao(resumo_tempo_custo.duracao_efetiva_s) }}</div>
+                            <div class="text-muted small">
+                                {% if resumo_tempo_custo.usando_soma_varreduras %}Soma das varreduras{% else %}{{ resumo_tempo_custo.total_varreduras }} {% if resumo_tempo_custo.total_varreduras == 1 %}varredura{% else %}varreduras{% endif %}{% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <div class="p-2 px-3 bg-light rounded border h-100">
+                            <div class="text-muted small text-uppercase fw-semibold">Esforço</div>
+                            <div class="fs-4 fw-bold text-dark my-1">{{ formatar_decimal(resumo_tempo_custo.homens_hora, 2) }} h-h</div>
+                            <div class="text-muted small">
+                                {{ resumo_tempo_custo.operadores }} {% if resumo_tempo_custo.operadores == 1 %}operador{% else %}operadores{% endif %}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <div class="p-2 px-3 bg-light rounded border h-100">
+                            <div class="text-muted small text-uppercase fw-semibold">Custo Estimado</div>
+                            <div class="fs-4 fw-bold text-dark my-1">{{ formatar_moeda(resumo_tempo_custo.custo) }}</div>
+                            <div class="text-muted small">ref. {{ formatar_moeda(resumo_tempo_custo.valor_hora) }}/h</div>
+                        </div>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <div class="p-2 px-3 bg-light rounded border h-100">
+                            <div class="text-muted small text-uppercase fw-semibold">Redução vs. Manual</div>
+                            {% if resumo_tempo_custo.tem_comparacao %}
+                            <div class="fs-4 fw-bold my-1" style="color: {% if meta_tc_atingida %}var(--sucesso-texto){% else %}var(--alerta-texto){% endif %};">
+                                {% if resumo_tempo_custo.reducao_tempo_pct >= 0 %}{{ formatar_decimal(resumo_tempo_custo.reducao_tempo_pct, 1) }}%{% else %}+{{ formatar_decimal(-resumo_tempo_custo.reducao_tempo_pct, 1) }}%{% endif %}
+                            </div>
+                            <div class="text-muted small">
+                                {% if resumo_tempo_custo.reducao_tempo_pct >= 0 %}Meta: ≥ {{ "%g"|format(resumo_tempo_custo.meta_reducao_pct) }}%{% else %}Acima da base manual{% endif %}
+                            </div>
+                            {% else %}
+                            <div class="fs-4 fw-bold text-muted my-1">—</div>
+                            <div class="text-muted small">Sem bens cobertos</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% else %}
+                <div class="small text-muted fst-italic">Sem duração registrada nesta sessão ainda.</div>
                 {% endif %}
             </div>
         </div>
@@ -4795,8 +4864,34 @@ def formatar_duracao(duracao_s):
     return " ".join(partes)
 
 
+def formatar_moeda(valor):
+    """Formata valor numérico em reais pt-BR: 'R$ 1.178,91' ou '-R$ 12,50'."""
+    if valor is None:
+        return "R$ 0,00"
+    try:
+        num = float(valor)
+    except (ValueError, TypeError):
+        return "R$ 0,00"
+    sinal = "-" if num < 0 else ""
+    texto = f"{abs(num):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sinal}R$ {texto}"
+
+
+def formatar_decimal(valor, casas=2):
+    """Formata número decimal no padrão pt-BR (vírgula como separador)."""
+    if valor is None:
+        return "0"
+    try:
+        num = float(valor)
+    except (ValueError, TypeError):
+        return "0"
+    return f"{num:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 app.jinja_env.globals["formatar_data_hora"] = formatar_data_hora
 app.jinja_env.globals["formatar_duracao"] = formatar_duracao
+app.jinja_env.globals["formatar_moeda"] = formatar_moeda
+app.jinja_env.globals["formatar_decimal"] = formatar_decimal
 
 
 @app.route("/relatorio")
@@ -4825,6 +4920,7 @@ def ver_relatorio():
     nao_cadastrados = []
     pct_localizados = 0.0
     resumo_metodos = None
+    resumo_tempo_custo = None
 
     if sessao_id:
         sessao_atual = con.execute("SELECT * FROM sessao WHERE id = ?", (sessao_id,)).fetchone()
@@ -4858,6 +4954,10 @@ def ver_relatorio():
             if relatorio.bens:
                 pct_localizados = round((len(localizados) / len(relatorio.bens)) * 100, 1)
             resumo_metodos = conferencia.resumir_metodos(relatorio.bens)
+            bens_cobertos = len(relatorio.bens) - len(sem_cobertura)
+            resumo_tempo_custo = conferencia.resumir_tempo_custo(
+                sessao_atual, varreduras, bens_cobertos=bens_cobertos
+            )
         except conferencia.SessaoNaoEncontrada:
             relatorio = None
 
@@ -4885,6 +4985,7 @@ def ver_relatorio():
         nao_cadastrados=nao_cadastrados,
         pct_localizados=pct_localizados,
         resumo_metodos=resumo_metodos,
+        resumo_tempo_custo=resumo_tempo_custo,
         ip_local=ip_local,
         token_conexao=gerar_token_conexao(ip_local),
         mensagem=msg,

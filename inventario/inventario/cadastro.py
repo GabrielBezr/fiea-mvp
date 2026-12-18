@@ -172,7 +172,7 @@ def importar_bens(caminho, conexao):
                 # reimportacao resolve. Mas sem isso ele nunca sera conciliado.
                 relatorio.anotar(
                     numero_linha,
-                    f"{patrimonio}: sala '{nome_sala}' nao esta cadastrada (RF01)")
+                    f"{patrimonio}: sala '{nome_sala}' nao esta cadastrada")
             else:
                 sala_id = sala["id"]
 
