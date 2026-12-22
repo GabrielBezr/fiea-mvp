@@ -12,7 +12,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -459,6 +461,8 @@ public class TagsSalaActivity extends Activity implements View.OnClickListener {
 
     private final List<SyncManager.BemEsperado> listaBens = new ArrayList<>();
     private SyncManager.BemEsperado bemSelecionado = null;
+    private String patrimonioUltimaTentativaQr = null;
+    private int tentativasQrErradas = 0;
     // Sala aberta; null mostra a lista de salas.
     private SalaConferida salaAberta = null;
     private BensAdapter adaptador;
@@ -512,7 +516,12 @@ public class TagsSalaActivity extends Activity implements View.OnClickListener {
 
         lvPendencias.setOnItemClickListener((parent, view, position, id) -> {
             if (position < listaBens.size()) {
-                bemSelecionado = listaBens.get(position);
+                SyncManager.BemEsperado novoSelecionado = listaBens.get(position);
+                if (bemSelecionado == null || !bemSelecionado.patrimonio.equals(novoSelecionado.patrimonio)) {
+                    tentativasQrErradas = 0;
+                    patrimonioUltimaTentativaQr = null;
+                }
+                bemSelecionado = novoSelecionado;
                 mostrarSelecionado();
                 adaptador.notifyDataSetChanged();
             }
@@ -557,6 +566,8 @@ public class TagsSalaActivity extends Activity implements View.OnClickListener {
      */
     private void soltarSelecao(boolean limparMensagem) {
         bemSelecionado = null;
+        tentativasQrErradas = 0;
+        patrimonioUltimaTentativaQr = null;
         if (limparMensagem) {
             tvItemSelecionado.setText(R.string.itemNenhum);
         }
@@ -786,12 +797,18 @@ public class TagsSalaActivity extends Activity implements View.OnClickListener {
         }
 
         if (opcao == ACAO_QR) {
-            // [1] Ler QR Code (Câmera) via ZXing (RF10)
-            IntentIntegrator integrator = new IntentIntegrator(this);
-            integrator.setPrompt(getString(R.string.qrPrompt, bemSelecionado.patrimonio));
-            integrator.setBeepEnabled(true);
-            integrator.setOrientationLocked(true);
-            integrator.initiateScan();
+            String epcEsperado = bemSelecionado.epc != null ? bemSelecionado.epc.trim() : "";
+            if (epcEsperado.isEmpty()) {
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.qrSemEpcTitulo)
+                        .setMessage(getString(R.string.qrSemEpcMensagem,
+                                bemSelecionado.patrimonio, bemSelecionado.descricao))
+                        .setPositiveButton(R.string.btResolverManual, (d, w) -> executarAcao(ACAO_MANUAL))
+                        .setNegativeButton(R.string.btCancelar, null)
+                        .show();
+                return;
+            }
+            iniciarLeituraQr();
 
         } else if (opcao == ACAO_MANUAL) {
             // [2] Conferência Manual (RF10)
@@ -871,17 +888,143 @@ public class TagsSalaActivity extends Activity implements View.OnClickListener {
         adaptador.notifyDataSetChanged();
     }
 
+    private void iniciarLeituraQr() {
+        if (bemSelecionado == null) return;
+        IntentIntegrator integrator = new IntentIntegrator(this);
+        integrator.setPrompt(getString(R.string.qrPrompt, bemSelecionado.patrimonio));
+        integrator.setBeepEnabled(true);
+        integrator.setOrientationLocked(true);
+        integrator.initiateScan();
+    }
+
+    private static boolean pareceEpcHex(String texto) {
+        if (texto == null) return false;
+        String limpo = texto.trim().toUpperCase(Locale.ROOT);
+        return limpo.matches("^[0-9A-F]{8,64}$");
+    }
+
+    private SyncManager.BemEsperado encontrarOutroBemPorEpc(String epcNorm, String patrimonioAtual) {
+        for (SyncManager.BemEsperado b : listaBens) {
+            if (b != null && b.epc != null && !b.patrimonio.equalsIgnoreCase(patrimonioAtual)) {
+                if (b.epc.trim().equalsIgnoreCase(epcNorm)) {
+                    return b;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void mostrarDialogoQrErrado(String conteudoLido, String motivo) {
+        if (bemSelecionado == null || salaAberta == null) return;
+        final SyncManager.BemEsperado alvo = bemSelecionado;
+        final SalaConferida salaAtual = salaAberta;
+        final String epcEsperado = alvo.epc != null ? alvo.epc.trim().toUpperCase(Locale.ROOT) : "";
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        CheckBox cbRegistrar = new CheckBox(this);
+        cbRegistrar.setText(R.string.qrRegistrarTroca);
+        cbRegistrar.setChecked(true);
+        container.addView(cbRegistrar);
+
+        Runnable enviarSeMarcado = () -> {
+            if (!cbRegistrar.isChecked()) return;
+            String sessaoId = salaAtual.sessao != null ? salaAtual.sessao.id : "";
+            String operador = salaAtual.sessao != null ? salaAtual.sessao.operador : "";
+            String salaNome = salaAtual.varredura != null ? salaAtual.varredura.sala : "";
+            syncManager.registrarProblemaEtiqueta(
+                    alvo.patrimonio, sessaoId, salaNome, operador,
+                    epcEsperado, conteudoLido, motivo, enviado -> {
+                        Toast.makeText(
+                                TagsSalaActivity.this,
+                                enviado ? R.string.qrAlertaEnviado : R.string.qrAlertaNaFila,
+                                Toast.LENGTH_LONG
+                        ).show();
+                    }
+            );
+        };
+
+        boolean bloqueadoFaltante = "LOCALIZADO_RFID".equals(alvo.status)
+                || "FORA_DO_LOCAL".equals(alvo.status)
+                || (alvo.outrasSalas != null && !alvo.outrasSalas.isEmpty());
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(R.string.qrErradoTitulo)
+                .setMessage(getString(R.string.qrErradoMensagem, conteudoLido, epcEsperado, alvo.patrimonio))
+                .setView(Dialogos.comMargem(this, container))
+                .setPositiveButton(R.string.btResolverManual, (dialog, which) -> {
+                    enviarSeMarcado.run();
+                    bemSelecionado = alvo;
+                    executarAcao(ACAO_MANUAL);
+                })
+                .setNegativeButton(R.string.qrManterPendente, (dialog, which) -> {
+                    enviarSeMarcado.run();
+                });
+
+        if (!bloqueadoFaltante) {
+            builder.setNeutralButton(R.string.btResolverFaltante, (dialog, which) -> {
+                enviarSeMarcado.run();
+                bemSelecionado = alvo;
+                executarAcao(ACAO_FALTANTE);
+            });
+        }
+        builder.show();
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         IntentResult result = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
         if (result != null) {
             if (result.getContents() != null && bemSelecionado != null && salaAberta != null) {
                 String conteudoQr = result.getContents().trim();
-                bemSelecionado.status = "LOCALIZADO_QR";
-                registrarResolucao(new SyncManager.PendenciaResolvida(bemSelecionado.patrimonio, conteudoQr, "QR"));
-                tvItemSelecionado.setText(getString(R.string.resolvidoQr, bemSelecionado.patrimonio));
-                Toast.makeText(this, getString(R.string.msgQrLido, conteudoQr), Toast.LENGTH_LONG).show();
-                soltarSelecao(false);
+                String conteudoNorm = conteudoQr.toUpperCase(Locale.ROOT);
+                String epcEsperado = bemSelecionado.epc != null
+                        ? bemSelecionado.epc.trim().toUpperCase(Locale.ROOT)
+                        : "";
+
+                // 1. QR bate com o EPC cadastrado do bem selecionado -> confirma
+                if (!epcEsperado.isEmpty() && conteudoNorm.equals(epcEsperado)) {
+                    tentativasQrErradas = 0;
+                    patrimonioUltimaTentativaQr = null;
+                    bemSelecionado.status = "LOCALIZADO_QR";
+                    registrarResolucao(new SyncManager.PendenciaResolvida(bemSelecionado.patrimonio, epcEsperado, "QR"));
+                    tvItemSelecionado.setText(getString(R.string.resolvidoQr, bemSelecionado.patrimonio));
+                    Toast.makeText(this, getString(R.string.msgQrLido, epcEsperado), Toast.LENGTH_LONG).show();
+                    soltarSelecao(false);
+                    return;
+                }
+
+                // 2. QR tem formato de EPC, mas pertence a outro bem -> 1a tentativa pergunta e repete; 2a alerta erro
+                if (pareceEpcHex(conteudoNorm)) {
+                    if (!bemSelecionado.patrimonio.equals(patrimonioUltimaTentativaQr)) {
+                        patrimonioUltimaTentativaQr = bemSelecionado.patrimonio;
+                        tentativasQrErradas = 0;
+                    }
+                    tentativasQrErradas++;
+                    if (tentativasQrErradas == 1) {
+                        SyncManager.BemEsperado outro = encontrarOutroBemPorEpc(conteudoNorm, bemSelecionado.patrimonio);
+                        String detalheOutro = outro != null
+                                ? " (este EPC é do bem " + outro.patrimonio + ")"
+                                : "";
+                        new AlertDialog.Builder(this)
+                                .setTitle(R.string.qrOutroBemTitulo)
+                                .setMessage(getString(R.string.qrOutroBemMensagem,
+                                        conteudoNorm, bemSelecionado.patrimonio, bemSelecionado.descricao, detalheOutro))
+                                .setPositiveButton(R.string.qrTentarNovamente, (d, w) -> iniciarLeituraQr())
+                                .setNegativeButton(R.string.btCancelar, null)
+                                .show();
+                    } else {
+                        tentativasQrErradas = 0;
+                        patrimonioUltimaTentativaQr = null;
+                        mostrarDialogoQrErrado(conteudoNorm, "QR com EPC de outro bem após 2 tentativas");
+                    }
+                    return;
+                }
+
+                // 3. QR não é um EPC válido (URL, texto aleatório, etc.) -> alerta direto
+                tentativasQrErradas = 0;
+                patrimonioUltimaTentativaQr = null;
+                mostrarDialogoQrErrado(conteudoQr, "QR não contém um EPC válido");
             } else {
                 Toast.makeText(this, getString(R.string.msgQrCancelado), Toast.LENGTH_SHORT).show();
             }

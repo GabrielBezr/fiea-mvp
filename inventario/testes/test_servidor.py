@@ -56,9 +56,11 @@ class TestSalasPorUnidade(unittest.TestCase):
         self.assertEqual(self._patrimonios("/api/bens?sala=almoxarifado&unidade=SENAI"), ["2"])
 
     def test_sem_unidade_ou_com_unidade_desconhecida_filtra_so_pelo_nome(self):
-        # Comportamento anterior, mantido para coletor com unidade digitada à mão.
+        # Comportamento anterior, mantido para coletor com unidade desconhecida digitada à mão.
+        # Já 'Ufal' corresponde a 'UFAL' (case-insensitive) e filtra apenas a unidade UFAL.
         self.assertEqual(self._patrimonios("/api/bens?sala=Almoxarifado"), ["1", "2"])
-        self.assertEqual(self._patrimonios("/api/bens?sala=Almoxarifado&unidade=Ufal"), ["1", "2"])
+        self.assertEqual(self._patrimonios("/api/bens?sala=Almoxarifado&unidade=Ufal"), ["1"])
+        self.assertEqual(self._patrimonios("/api/bens?sala=Almoxarifado&unidade=Desconhecida"), ["1", "2"])
 
     def test_cadastro_de_bem_usa_o_id_da_sala(self):
         sala_senai = self.salas[("SENAI", "Almoxarifado")]
@@ -918,6 +920,172 @@ class TestIndicadoresRelatorio(unittest.TestCase):
 
         self.assertIn('id="cardTempoCusto"', html)
         self.assertIn("Sem duração registrada nesta sessão ainda", html)
+
+
+@unittest.skipUnless(TEM_FLASK, "Flask não instalado (use o .venv do servidor)")
+class TestP6CaseInsensitiveAlertasEtiqueta(unittest.TestCase):
+    """P6 (CSV + case-insensitive sala/unidade), timer de alertas e alertas de etiqueta QR."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._temp.cleanup)
+        self._db_original = servidor.CAMINHO_DB
+        servidor.CAMINHO_DB = Path(self._temp.name) / "teste.db"
+        self.addCleanup(setattr, servidor, "CAMINHO_DB", self._db_original)
+
+        self.con = esquema.conectar(servidor.CAMINHO_DB)
+        self.addCleanup(self.con.close)
+        self.con.execute("INSERT INTO sala (unidade, nome) VALUES ('UFAL', 'Lab A')")
+        self.sala_id = self.con.execute("SELECT id FROM sala").fetchone()["id"]
+        self.con.execute(
+            "INSERT INTO bem (patrimonio, descricao, sala_esperada_id, epc, importado_em) "
+            "VALUES ('501', 'Notebook', ?, 'E280111122223333', '2026-10-26')",
+            (self.sala_id,),
+        )
+        self.con.commit()
+        self.cliente = servidor.app.test_client()
+
+    def test_salas_e_unidades_case_insensitive_web_e_api(self):
+        # Tentar cadastrar 'lab a' em 'ufal' (web) nao duplica
+        r_dup = self.cliente.post(
+            "/salas/cadastrar",
+            data={"nome": "lab a", "unidade": "ufal"},
+            follow_redirects=True,
+        )
+        self.assertEqual(r_dup.status_code, 200)
+        self.assertIn("já está cadastrada", r_dup.get_data(as_text=True))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM sala").fetchone()[0], 1)
+
+        # Cadastrar nova sala 'Lab B' informando 'ufal' reutiliza a unidade canonica 'UFAL'
+        r_nova = self.cliente.post(
+            "/salas/cadastrar",
+            data={"nome": "Lab B", "unidade": "ufal"},
+            follow_redirects=True,
+        )
+        self.assertEqual(r_nova.status_code, 200)
+        row_b = self.con.execute("SELECT unidade, nome FROM sala WHERE nome = 'Lab B'").fetchone()
+        self.assertIsNotNone(row_b)
+        self.assertEqual(row_b["unidade"], "UFAL")
+
+        # API /api/salas tambem trata unidade e sala case-insensitive
+        r_api_dup = self.cliente.post("/api/salas", json={"nome": "LAB B", "unidade": "Ufal"})
+        self.assertEqual(r_api_dup.status_code, 200)
+        self.assertEqual(r_api_dup.get_json()["status"], "ja_existia")
+
+        r_api_nova = self.cliente.post("/api/salas", json={"nome": "Lab C", "unidade": "uFaL"})
+        self.assertEqual(r_api_nova.status_code, 201)
+        self.assertEqual(r_api_nova.get_json()["sala"]["unidade"], "UFAL")
+
+        # /api/sincronizar com unidade e sala em caixa diferente aceita e grava unidade canonica
+        r_sync = self.cliente.post("/api/sincronizar", json={
+            "sessao": {"id": "S_CASE", "unidade": "ufal", "operador": "Ana"},
+            "varredura": {"id": "S_CASE-v01", "sala": "lab a", "tecnica": "movel_ambiente",
+                          "inicio": "2026-10-26 10:00:00.000", "fim": "2026-10-26 10:02:00.000", "duracao_s": 120},
+            "leituras": [],
+        })
+        self.assertEqual(r_sync.status_code, 200)
+        s = self.con.execute("SELECT unidade FROM sessao WHERE id = 'S_CASE'").fetchone()
+        self.assertEqual(s["unidade"], "UFAL")
+
+    def test_upload_csv_com_sala_desconhecida_recusa_sem_criar_sala(self):
+        from inventario import leitor_csv
+        cabecalho = ",".join(leitor_csv.CABECALHO_LEITURAS)
+        csv_conteudo = (
+            f"{cabecalho}\n"
+            "S_USB,UFAL,Ana,S_USB-v01,Sala Nao Existe,movel_ambiente,25,"
+            "2026-10-26 10:00:00.000,2026-10-26 10:02:00.000,120,2026-10-26 10:01:00.000,E280111122223333,70\n"
+        ).encode("utf-8")
+        resp = self.cliente.post(
+            "/relatorio/importar-csv",
+            data={"arquivos": (io.BytesIO(csv_conteudo), "leituras_S_USB_v01.csv")},
+            content_type="multipart/form-data",
+            follow_redirects=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Sala Nao Existe", html)
+        self.assertIsNone(
+            self.con.execute("SELECT id FROM sala WHERE nome = 'Sala Nao Existe'").fetchone()
+        )
+
+    def test_paginas_possuem_timer_auto_fechamento_alertas(self):
+        for rota in ("/", "/bens", "/salas", "/relatorio"):
+            resp = self.cliente.get(rota)
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("iniciarAutoFechamentoAlertas", resp.get_data(as_text=True))
+
+    def test_api_alerta_etiqueta_qr_exibe_em_bens_e_relatorio_e_resolve(self):
+        # 1. Registra problema de QR via API (idempotente)
+        r1 = self.cliente.post("/api/etiquetas/problema", json={
+            "patrimonio": "501",
+            "sessao_id": "S_QR",
+            "sala": "Lab A",
+            "operador": "Rafael",
+            "epc_esperado": "E280111122223333",
+            "conteudo_lido": "https://exemplo.com/qr-errado",
+            "motivo": "QR não contém um EPC válido",
+        })
+        self.assertEqual(r1.status_code, 201)
+        alerta_id = r1.get_json()["id"]
+
+        # Reenvio atualiza o mesmo alerta aberto em vez de duplicar
+        r2 = self.cliente.post("/api/etiquetas/problema", json={
+            "patrimonio": "501",
+            "motivo": "QR com EPC de outro bem após 2 tentativas",
+            "conteudo_lido": "E280999988887777",
+        })
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.get_json()["id"], alerta_id)
+
+        # Lista via API
+        lista = self.cliente.get("/api/etiquetas/problemas").get_json()
+        self.assertEqual(len(lista), 1)
+        self.assertEqual(lista[0]["patrimonio"], "501")
+
+        # Aparece na tela /bens com selo Trocar QR e card de alertas
+        html_bens = self.cliente.get("/bens").get_data(as_text=True)
+        self.assertIn('id="cardAlertasEtiqueta"', html_bens)
+        self.assertIn("Trocar QR", html_bens)
+        self.assertIn("Marcar trocada", html_bens)
+
+        # Aparece tambem no /relatorio
+        self.con.execute(
+            "INSERT INTO sessao (id, unidade, operador, inicio, fim, duracao_s) "
+            "VALUES ('S_QR', 'UFAL', 'Rafael', '2026-10-26 10:00:00', '2026-10-26 10:05:00', 300)"
+        )
+        self.con.execute(
+            "INSERT INTO varredura (id, sessao_id, numero, sala_id, inicio, fim, duracao_s, "
+            "arquivo_origem, importado_em, linhas_brutas) "
+            "VALUES ('S_QR-v01', 'S_QR', 1, ?, '2026-10-26 10:00:00', '2026-10-26 10:05:00', 300, 'x.csv', '2026-10-26', 0)",
+            (self.sala_id,),
+        )
+        self.con.commit()
+        html_rel = self.cliente.get("/relatorio?sessao=S_QR").get_data(as_text=True)
+        self.assertIn("Trocar QR", html_rel)
+
+        # Marcar como trocada resolve o alerta
+        r_res = self.cliente.post(f"/etiquetas/resolver/{alerta_id}", follow_redirects=True)
+        self.assertEqual(r_res.status_code, 200)
+        self.assertIn("marcada como trocada", r_res.get_data(as_text=True))
+        self.assertEqual(self.cliente.get("/api/etiquetas/problemas").get_json(), [])
+
+    def test_trocar_epc_do_bem_resolve_alerta_etiqueta_automaticamente(self):
+        self.cliente.post("/api/etiquetas/problema", json={
+            "patrimonio": "501",
+            "motivo": "QR incompatível",
+        })
+        self.assertEqual(len(self.cliente.get("/api/etiquetas/problemas").get_json()), 1)
+
+        # Edita bem trocando EPC -> resolve automaticamente
+        resp = self.cliente.post("/cadastrar", data={
+            "patrimonio": "501",
+            "descricao": "Notebook",
+            "sala": str(self.sala_id),
+            "epc": "E280AAAABBBBCCCC",
+            "editando": "1",
+        }, follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.cliente.get("/api/etiquetas/problemas").get_json(), [])
 
 
 if __name__ == "__main__":

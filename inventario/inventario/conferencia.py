@@ -207,7 +207,7 @@ def conferir_sessao(conexao, sessao_id):
         "SELECT b.patrimonio, b.descricao, b.epc, b.sala_esperada_id, "
         "s.nome AS sala_esperada "
         "FROM bem b LEFT JOIN sala s ON s.id = b.sala_esperada_id "
-        "WHERE s.unidade = ? "
+        "WHERE LOWER(s.unidade) = LOWER(?) "
         "ORDER BY s.nome, b.patrimonio",
         (sessao["unidade"],),
     ).fetchall()
@@ -269,7 +269,7 @@ def conferir_sessao(conexao, sessao_id):
         (tag["epc"] or "").strip().upper()
         for tag in conexao.execute(
             "SELECT t.epc FROM tag_referencia t "
-            "JOIN sala s ON s.id = t.sala_id WHERE s.unidade = ?",
+            "JOIN sala s ON s.id = t.sala_id WHERE LOWER(s.unidade) = LOWER(?)",
             (sessao["unidade"],),
         )
     }

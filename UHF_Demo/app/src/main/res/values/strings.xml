@@ -349,6 +349,17 @@
     <string name="metodoQr">Ler QR Code (Câmera)</string>
     <string name="metodoManual">Conferência Manual</string>
     <string name="metodoFaltante">Item Faltante / Desaparecido</string>
+    <string name="qrSemEpcTitulo">Bem sem EPC cadastrado</string>
+    <string name="qrSemEpcMensagem">O bem %1$s (%2$s) não possui EPC cadastrado. Use a Conferência Manual para confirmá-lo.</string>
+    <string name="qrOutroBemTitulo">QR diferente do bem selecionado</string>
+    <string name="qrOutroBemMensagem">O QR lido (%1$s) não corresponde ao bem %2$s (%3$s)%4$s.\n\nTem certeza de que está mirando na etiqueta certa? Tente ler novamente.</string>
+    <string name="qrTentarNovamente">Tentar novamente</string>
+    <string name="qrErradoTitulo">Etiqueta QR incorreta</string>
+    <string name="qrErradoMensagem">O QR lido (%1$s) não corresponde ao EPC esperado (%2$s) do bem %3$s.\n\nEste bem não foi confirmado por QR. Você pode confirmar manualmente ou mantê-lo pendente.</string>
+    <string name="qrRegistrarTroca">Registrar no servidor que esta etiqueta precisa ser trocada</string>
+    <string name="qrManterPendente">Manter pendente</string>
+    <string name="qrAlertaEnviado">Aviso de troca de etiqueta registrado no servidor.</string>
+    <string name="qrAlertaNaFila">Sem conexão: aviso de troca salvo na fila para envio ao servidor.</string>
     <string name="lblSalaTs">Sala:</string>
     <string name="hintSalaTs">nome da sala</string>
     <string name="btTsSalvar">Salvar tag de referencia</string>

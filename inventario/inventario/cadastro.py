@@ -165,7 +165,8 @@ def importar_bens(caminho, conexao):
                 f"nao diz a qual '{nome_sala}' pertence")
         else:
             sala = conexao.execute(
-                "SELECT id FROM sala WHERE unidade = ? AND nome = ?", (unidade, nome_sala)
+                "SELECT id FROM sala WHERE LOWER(unidade) = LOWER(?) AND LOWER(nome) = LOWER(?)",
+                (unidade, nome_sala),
             ).fetchone()
             if sala is None:
                 # O bem entra assim mesmo: a sala pode ser cadastrada depois e a
@@ -211,10 +212,26 @@ def bens_sem_sala(conexao):
 # ------------------------------------------------------------------ comuns
 
 def _sala_id(conexao, unidade, nome):
+    unidade_limpa = (unidade or "").strip()
+    nome_limpo = (nome or "").strip()
+    existente = conexao.execute(
+        "SELECT id FROM sala WHERE LOWER(unidade) = LOWER(?) AND LOWER(nome) = LOWER(?)",
+        (unidade_limpa, nome_limpo),
+    ).fetchone()
+    if existente is not None:
+        return existente["id"]
+    un_row = conexao.execute(
+        "SELECT unidade FROM sala WHERE LOWER(unidade) = LOWER(?) LIMIT 1",
+        (unidade_limpa,),
+    ).fetchone()
+    unidade_canonica = un_row["unidade"] if un_row else unidade_limpa
     conexao.execute(
-        "INSERT OR IGNORE INTO sala (unidade, nome) VALUES (?, ?)", (unidade, nome))
+        "INSERT OR IGNORE INTO sala (unidade, nome) VALUES (?, ?)",
+        (unidade_canonica, nome_limpo),
+    )
     return conexao.execute(
-        "SELECT id FROM sala WHERE unidade = ? AND nome = ?", (unidade, nome)
+        "SELECT id FROM sala WHERE LOWER(unidade) = LOWER(?) AND LOWER(nome) = LOWER(?)",
+        (unidade_canonica, nome_limpo),
     ).fetchone()["id"]
 
 

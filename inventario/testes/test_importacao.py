@@ -195,6 +195,53 @@ class TestAtribuicaoSala(BaseTemp):
         self.assertEqual(varredura["nome"], "Sala 101")
         self.assertEqual(resultado.sala, "Sala 101")
 
+    def test_recusa_csv_com_sala_desconhecida_sem_criar_sala(self):
+        salas = self.escrever(
+            "salas.csv",
+            "unidade,sala,posicao,epc\nCasa da Industria,Sala 101,centro,E28011REF99\n",
+        )
+        importar_salas(salas, self.conexao)
+        cabecalho_sala = ",".join(leitor_csv.CABECALHO_LEITURAS)
+        conteudo = (
+            f"{cabecalho_sala}\n"
+            "20261008090000,Casa da Industria,Gabriel,20261008090000-v01,Sala Fantasma,"
+            "estatica_porta,30,2026-10-08 09:10:00.000,2026-10-08 09:12:30.000,150,"
+            "2026-10-08 09:10:01.000,E280110001,80\n"
+        )
+        caminho = self.escrever("leituras_fantasma.csv", conteudo)
+
+        with self.assertRaisesRegex(ArquivoInvalido, "Sala Fantasma"):
+            importar_arquivo(caminho, self.conexao)
+
+        self.assertIsNone(
+            self.conexao.execute("SELECT id FROM sala WHERE nome = 'Sala Fantasma'").fetchone()
+        )
+        self.assertIsNone(
+            self.conexao.execute("SELECT id FROM varredura WHERE id = '20261008090000-v01'").fetchone()
+        )
+
+    def test_associa_sala_e_unidade_ignorando_maiusculas_minusculas(self):
+        salas = self.escrever(
+            "salas.csv",
+            "unidade,sala,posicao,epc\nCasa da Industria,Sala 101,centro,E28011REF99\n",
+        )
+        importar_salas(salas, self.conexao)
+        cabecalho_sala = ",".join(leitor_csv.CABECALHO_LEITURAS)
+        conteudo = (
+            f"{cabecalho_sala}\n"
+            "20261008090000,casa da industria,Gabriel,20261008090000-v01,sala 101,"
+            "estatica_porta,30,2026-10-08 09:10:00.000,2026-10-08 09:12:30.000,150,"
+            "2026-10-08 09:10:01.000,E280110001,80\n"
+        )
+        caminho = self.escrever("leituras_case.csv", conteudo)
+
+        resultado = importar_arquivo(caminho, self.conexao)
+        self.assertEqual(resultado.sala, "Sala 101")
+        sessao = self.conexao.execute("SELECT unidade FROM sessao WHERE id = '20261008090000'").fetchone()
+        self.assertEqual(sessao["unidade"], "Casa da Industria")
+        total_salas = self.conexao.execute("SELECT COUNT(*) FROM sala").fetchone()[0]
+        self.assertEqual(total_salas, 1)
+
     def test_nao_associa_tag_de_outra_unidade(self):
         salas = self.escrever(
             "salas.csv",
