@@ -55,11 +55,12 @@ public class SyncManager {
     private final Context context;
     private final SharedPreferences prefs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService readExecutor = Executors.newFixedThreadPool(3);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final AtomicBoolean monitorandoReconexao = new AtomicBoolean(false);
     private final AtomicBoolean sincronizandoFila = new AtomicBoolean(false);
-    private boolean estavaOffline = false;
+    private volatile boolean estavaOffline = false;
 
     public interface Callback<T> {
         void onResult(T result);
@@ -350,14 +351,14 @@ public class SyncManager {
      * Testa se o servidor no PC está acessível pela rede.
      */
     public void testarConexao(Callback<Boolean> callback) {
-        executor.execute(() -> {
+        readExecutor.execute(() -> {
             boolean online = false;
             try {
                 int filaCount = totalPendenciasNaFila();
                 URL url = new URL(getServerUrl() + "/api/status?fila=" + filaCount);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(2500);
-                conn.setReadTimeout(2500);
+                conn.setConnectTimeout(1800);
+                conn.setReadTimeout(1800);
                 conn.setRequestMethod("GET");
                 int code = conn.getResponseCode();
                 online = (code == 200);
@@ -365,6 +366,7 @@ public class SyncManager {
             } catch (Exception ignored) {
                 online = false;
             }
+            estavaOffline = !online;
             final boolean res = online;
             if (callback != null) {
                 mainHandler.post(() -> callback.onResult(res));
@@ -374,10 +376,22 @@ public class SyncManager {
 
     /**
      * Busca a lista de bens da sala, na unidade da sessão.
-     * Tenta primeiro a API no PC; se falhar (offline), busca no cache local do aparelho.
+     * Em modo offline já detectado, devolve o cache local imediatamente sem
+     * esperar timeout de rede; quando online, consulta a API com timeout curto
+     * e cai no cache em caso de falha.
      */
     public void buscarBensDaSala(String sala, String unidade, Callback<List<BemEsperado>> callback) {
-        executor.execute(() -> {
+        readExecutor.execute(() -> {
+            if (estavaOffline) {
+                List<BemEsperado> cache = carregarCacheBens(sala, unidade);
+                if (!cache.isEmpty()) {
+                    if (callback != null) {
+                        mainHandler.post(() -> callback.onResult(cache));
+                    }
+                    return;
+                }
+            }
+
             List<BemEsperado> bens = new ArrayList<>();
             boolean sucessoRede = false;
 
@@ -391,8 +405,8 @@ public class SyncManager {
                 }
                 URL url = new URL(endpoint);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(3000);
-                conn.setReadTimeout(3000);
+                conn.setConnectTimeout(1500);
+                conn.setReadTimeout(2000);
                 conn.setRequestMethod("GET");
 
                 if (conn.getResponseCode() == 200) {
@@ -410,10 +424,12 @@ public class SyncManager {
                         bens.add(BemEsperado.fromJson(obj));
                     }
                     sucessoRede = true;
+                    estavaOffline = false;
                     salvarCacheBens(sala, unidade, bens);
                 }
                 conn.disconnect();
             } catch (Exception e) {
+                estavaOffline = true;
                 Log.w(TAG, "Falha na rede ao buscar bens, recorrendo ao cache offline: " + e.getMessage());
             }
 
@@ -433,15 +449,25 @@ public class SyncManager {
      * Tenta primeiro a API no PC; se falhar (offline), busca no cache local do aparelho.
      */
     public void buscarSalas(Callback<List<SalaCadastrada>> callback) {
-        executor.execute(() -> {
+        readExecutor.execute(() -> {
+            if (estavaOffline) {
+                List<SalaCadastrada> cache = carregarCacheSalas();
+                if (!cache.isEmpty()) {
+                    if (callback != null) {
+                        mainHandler.post(() -> callback.onResult(cache));
+                    }
+                    return;
+                }
+            }
+
             List<SalaCadastrada> salas = new ArrayList<>();
             boolean sucessoRede = false;
 
             try {
                 URL url = new URL(getServerUrl() + "/api/salas");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(2500);
-                conn.setReadTimeout(2500);
+                conn.setConnectTimeout(1500);
+                conn.setReadTimeout(2000);
                 conn.setRequestMethod("GET");
 
                 if (conn.getResponseCode() == 200) {
@@ -459,10 +485,12 @@ public class SyncManager {
                         adicionarSala(salas, obj.optString("nome", ""), obj.optString("unidade", ""));
                     }
                     sucessoRede = true;
+                    estavaOffline = false;
                     salvarCacheSalas(salas);
                 }
                 conn.disconnect();
             } catch (Exception e) {
+                estavaOffline = true;
                 Log.w(TAG, "Falha na rede ao buscar salas, recorrendo ao cache offline: " + e.getMessage());
             }
 
@@ -477,36 +505,54 @@ public class SyncManager {
         });
     }
 
-    /** Consulta as salas do PC (ou do cache) sem passar pelo callback da tela. */
-    private List<SalaCadastrada> fetchSalasPlain() {
-        List<SalaCadastrada> salas = new ArrayList<>();
+    private static String lerCorpoErro(HttpURLConnection conn) {
         try {
-            URL url = new URL(getServerUrl() + "/api/salas");
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
-            conn.setRequestMethod("GET");
-            if (conn.getResponseCode() == 200) {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
-                }
-                reader.close();
-                JSONArray arr = new JSONArray(sb.toString());
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.getJSONObject(i);
-                    adicionarSala(salas, obj.optString("nome", ""), obj.optString("unidade", ""));
-                }
-                salvarCacheSalas(salas);
-                return salas;
+            java.io.InputStream es = conn.getErrorStream();
+            if (es == null) return "";
+            BufferedReader reader = new BufferedReader(new InputStreamReader(es, StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
             }
-            conn.disconnect();
+            reader.close();
+            return sb.toString();
         } catch (Exception e) {
-            Log.w(TAG, "Falha ao validar salas, recorrendo ao cache: " + e.getMessage());
+            return "";
         }
-        return carregarCacheSalas();
+    }
+
+    private void notificarSalaDesconhecidaDe409(String corpoErro, String salaFallback, String unidadeFallback) {
+        if (salaDesconhecidaListener == null) return;
+        String sala = salaFallback != null ? salaFallback : "";
+        String unidade = unidadeFallback != null ? unidadeFallback : "UFAL";
+        List<SalaCadastrada> conhecidas = new ArrayList<>();
+        try {
+            if (corpoErro != null && !corpoErro.isEmpty()) {
+                JSONObject err = new JSONObject(corpoErro);
+                if (!err.optString("sala", "").isEmpty()) {
+                    sala = err.optString("sala");
+                }
+                if (!err.optString("unidade", "").isEmpty()) {
+                    unidade = err.optString("unidade");
+                }
+                JSONArray arr = err.optJSONArray("salas");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String nome = arr.optString(i, "").trim();
+                        if (!nome.isEmpty()) {
+                            conhecidas.add(new SalaCadastrada(nome, unidade));
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao ler JSON de 409: " + e.getMessage());
+        }
+        final String sFinal = sala;
+        final String uFinal = unidade;
+        final List<SalaCadastrada> cFinal = conhecidas;
+        mainHandler.post(() -> salaDesconhecidaListener.onSalaDesconhecida(sFinal, uFinal, cFinal));
     }
 
     private static String normalizar(String s) {
@@ -715,31 +761,10 @@ public class SyncManager {
                 }
                 payload.put("pendencias", pArr);
 
-                // Validação prévia: o PC recusa salas desconhecidas (409) e não cria
-                // mais salas sozinho. Se a sala não estiver cadastrada, guarda na fila
-                // e avisa o operador para criar a sala ou corrigir o nome.
-                String salaNome = varredura != null ? varredura.sala : null;
-                if (salaNome != null) {
-                    salaNome = salaNome.trim();
-                    if (!salaNome.isEmpty()) {
-                        final String unidade = sessao != null ? sessao.unidade : "UFAL";
-                        List<SalaCadastrada> conhecidas = fetchSalasPlain();
-                        if (!contemSala(conhecidas, salaNome, unidade)) {
-                            enfileirarOffline(payload);
-                            if (salaDesconhecidaListener != null) {
-                                final String sFinal = salaNome;
-                                final List<SalaCadastrada> conhecidasFinais = conhecidas;
-                                mainHandler.post(() -> salaDesconhecidaListener.onSalaDesconhecida(sFinal, unidade, conhecidasFinais));
-                            }
-                            if (callback != null) {
-                                mainHandler.post(() -> callback.onResult(false));
-                            }
-                            return;
-                        }
-                    }
-                }
-
-                // Envio HTTP POST
+                // Envio HTTP POST direto: só acusa sala desconhecida quando o servidor
+                // responde 409 de fato (evita falso alerta quando está offline).
+                boolean salaRecusada409 = false;
+                String corpo409 = "";
                 URL url = new URL(getServerUrl() + "/api/sincronizar");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(4000);
@@ -754,8 +779,26 @@ public class SyncManager {
                 os.close();
 
                 int code = conn.getResponseCode();
-                enviou = (code == 200 || code == 201);
+                if (code == 200 || code == 201) {
+                    enviou = true;
+                    estavaOffline = false;
+                } else if (code == 409) {
+                    salaRecusada409 = true;
+                    estavaOffline = false;
+                    corpo409 = lerCorpoErro(conn);
+                }
                 conn.disconnect();
+
+                if (salaRecusada409) {
+                    enfileirarOffline(payload);
+                    String salaNome = varredura != null ? varredura.sala : "";
+                    String unidade = sessao != null ? sessao.unidade : "UFAL";
+                    notificarSalaDesconhecidaDe409(corpo409, salaNome, unidade);
+                    if (callback != null) {
+                        mainHandler.post(() -> callback.onResult(false));
+                    }
+                    return;
+                }
             } catch (Exception e) {
                 Log.w(TAG, "Falha ao sincronizar via Wi-Fi: " + e.getMessage());
                 enviou = false;
@@ -839,6 +882,79 @@ public class SyncManager {
     }
 
     /**
+     * Registra no servidor que a etiqueta QR de um bem está incorreta/danificada
+     * e precisa ser trocada. Se estiver offline, guarda na fila para envio posterior.
+     */
+    public void registrarProblemaEtiqueta(
+            String patrimonio,
+            String sessaoId,
+            String sala,
+            String operador,
+            String epcEsperado,
+            String conteudoLido,
+            String motivo,
+            Callback<Boolean> callback) {
+        if (patrimonio == null || patrimonio.trim().isEmpty()) {
+            if (callback != null) mainHandler.post(() -> callback.onResult(false));
+            return;
+        }
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("_tipo", "alerta_etiqueta");
+            payload.put("patrimonio", patrimonio.trim());
+            payload.put("sessao_id", sessaoId != null ? sessaoId : "");
+            payload.put("sala", sala != null ? sala : "");
+            payload.put("operador", operador != null ? operador : "");
+            payload.put("epc_esperado", epcEsperado != null ? epcEsperado : "");
+            payload.put("conteudo_lido", conteudoLido != null ? conteudoLido : "");
+            payload.put("motivo", motivo != null ? motivo : "QR incompatível com o bem");
+            payload.put("timestamp", formatarData(System.currentTimeMillis()));
+        } catch (JSONException e) {
+            if (callback != null) mainHandler.post(() -> callback.onResult(false));
+            return;
+        }
+
+        executor.execute(() -> {
+            boolean enviou = false;
+            try {
+                URL url = new URL(getServerUrl() + "/api/etiquetas/problema");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setDoOutput(true);
+
+                OutputStream os = conn.getOutputStream();
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                os.close();
+
+                int code = conn.getResponseCode();
+                enviou = (code == 200 || code == 201);
+                if (enviou) {
+                    estavaOffline = false;
+                }
+                conn.disconnect();
+            } catch (Exception e) {
+                Log.w(TAG, "Falha ao enviar alerta de etiqueta, guardando na fila offline: " + e.getMessage());
+                enviou = false;
+            }
+
+            if (!enviou) {
+                enfileirarOffline(payload);
+                estavaOffline = true;
+            }
+
+            final boolean res = enviou;
+            if (callback != null) {
+                mainHandler.post(() -> callback.onResult(res));
+            }
+        });
+    }
+
+    /**
      * Envia todos os pacotes acumulados na fila offline.
      */
     public void sincronizarFilaOffline(Callback<Integer> callback) {
@@ -849,25 +965,27 @@ public class SyncManager {
             return;
         }
         executor.execute(() -> {
-            File filaFile = new File(context.getFilesDir(), "fila_offline.json");
-            if (!filaFile.exists() || filaFile.length() == 0) {
-                if (callback != null) {
-                    mainHandler.post(() -> callback.onResult(0));
-                }
-                return;
-            }
-
             int sucessos = 0;
             try {
+                File filaFile = new File(context.getFilesDir(), "fila_offline.json");
+                if (!filaFile.exists() || filaFile.length() == 0) {
+                    return;
+                }
+
                 String content = lerArquivo(filaFile);
                 JSONArray fila = new JSONArray(content);
                 JSONArray restantes = new JSONArray();
+                Set<String> salas409Notificadas = new HashSet<>();
 
                 for (int i = 0; i < fila.length(); i++) {
                     JSONObject payload = fila.getJSONObject(i);
                     boolean enviado = false;
                     try {
-                        URL url = new URL(getServerUrl() + "/api/sincronizar");
+                        String tipo = payload.optString("_tipo", "");
+                        String rota = "alerta_etiqueta".equals(tipo)
+                                ? "/api/etiquetas/problema"
+                                : "/api/sincronizar";
+                        URL url = new URL(getServerUrl() + rota);
                         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                         conn.setConnectTimeout(3000);
                         conn.setReadTimeout(3000);
@@ -880,9 +998,20 @@ public class SyncManager {
                         os.flush();
                         os.close();
 
-                        if (conn.getResponseCode() == 200) {
+                        int code = conn.getResponseCode();
+                        if (code == 200 || code == 201) {
                             enviado = true;
                             sucessos++;
+                        } else if (code == 409 && "/api/sincronizar".equals(rota)) {
+                            String corpo409 = lerCorpoErro(conn);
+                            JSONObject vObj = payload.optJSONObject("varredura");
+                            JSONObject sObj = payload.optJSONObject("sessao");
+                            String salaNome = vObj != null ? vObj.optString("sala", "") : "";
+                            String unidade = sObj != null ? sObj.optString("unidade", "UFAL") : "UFAL";
+                            String chave = normalizar(unidade) + "|" + normalizar(salaNome);
+                            if (salas409Notificadas.add(chave)) {
+                                notificarSalaDesconhecidaDe409(corpo409, salaNome, unidade);
+                            }
                         }
                         conn.disconnect();
                     } catch (Exception ignored) {
@@ -904,11 +1033,10 @@ public class SyncManager {
                 Log.e(TAG, "Erro ao processar fila offline", e);
             } finally {
                 sincronizandoFila.set(false);
-            }
-
-            final int total = sucessos;
-            if (callback != null) {
-                mainHandler.post(() -> callback.onResult(total));
+                final int total = sucessos;
+                if (callback != null) {
+                    mainHandler.post(() -> callback.onResult(total));
+                }
             }
         });
     }

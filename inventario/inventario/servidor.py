@@ -615,6 +615,30 @@ HTML_HOME_TEMPLATE = """
         }
         setInterval(atualizarStatusColetor, 3000);
         atualizarStatusColetor();
+
+        (function iniciarAutoFechamentoAlertas() {
+            document.querySelectorAll('.alert.alert-dismissible').forEach(function(alerta) {
+                if (alerta.dataset.autoDismiss === 'false') return;
+                if (alerta.querySelector('form, button:not(.btn-close), a.btn')) return;
+                const padraoMs = (alerta.classList.contains('alert-danger') || alerta.classList.contains('alert-warning')) ? 12000 : 10000;
+                const duracaoMs = parseInt(alerta.dataset.autoDismissMs || String(padraoMs), 10);
+                let timerId = null;
+                const fechar = function() {
+                    if (typeof bootstrap !== 'undefined' && bootstrap.Alert) {
+                        bootstrap.Alert.getOrCreateInstance(alerta).close();
+                    } else {
+                        alerta.remove();
+                    }
+                };
+                const agendar = function() {
+                    clearTimeout(timerId);
+                    timerId = setTimeout(fechar, duracaoMs);
+                };
+                alerta.addEventListener('mouseenter', function() { clearTimeout(timerId); });
+                alerta.addEventListener('mouseleave', agendar);
+                agendar();
+            });
+        })();
     </script>
 </body>
 </html>
@@ -1187,7 +1211,7 @@ HTML_TEMPLATE = """
         </div>
 
         {% if mensagem %}
-        <div class="alert alert-{{ tipo_msg or 'info' }} alert-dismissible fade show d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4" role="alert">
+        <div class="alert alert-{{ tipo_msg or 'info' }} alert-dismissible fade show d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4" role="alert"{% if bem_etiqueta %} data-auto-dismiss="false"{% endif %}>
             <div class="d-flex align-items-center gap-2">
                 {% if tipo_msg == 'success' %}
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="text-success flex-shrink-0">
@@ -1197,7 +1221,7 @@ HTML_TEMPLATE = """
                 <div>{{ mensagem }}</div>
             </div>
             {% if bem_etiqueta %}
-            <div>
+            <div class="d-flex align-items-center gap-2">
                 <button type="button" class="btn btn-success btn-sm fw-bold d-inline-flex align-items-center gap-2 shadow-sm text-nowrap btn-abrir-etiqueta"
                         data-patrimonio="{{ bem_etiqueta.patrimonio }}"
                         data-descricao="{{ bem_etiqueta.descricao or '' }}"
@@ -1211,10 +1235,61 @@ HTML_TEMPLATE = """
                     </svg>
                     Imprimir Etiqueta / QR Code
                 </button>
+                <button type="button" class="btn-close position-static m-0" data-bs-dismiss="alert" aria-label="Fechar"></button>
             </div>
             {% else %}
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Fechar"></button>
             {% endif %}
+        </div>
+        {% endif %}
+
+        {% if alertas_etiqueta %}
+        <div class="card border-danger border-opacity-50 mb-4" id="cardAlertasEtiqueta">
+            <div class="card-header py-2 px-3 bg-danger bg-opacity-10 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <div class="fw-bold text-danger small">
+                    Etiquetas QR sinalizadas para troca ({{ alertas_etiqueta|length }})
+                </div>
+                <span class="small text-muted">Reportadas pelo coletor durante conferência em campo</span>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light small text-muted">
+                            <tr>
+                                <th class="ps-3">Patrimônio</th>
+                                <th>Descrição / Sala</th>
+                                <th>Motivo / Conteúdo Lido</th>
+                                <th>Registrado por</th>
+                                <th class="text-end pe-3">Ação</th>
+                            </tr>
+                        </thead>
+                        <tbody class="small">
+                            {% for al in alertas_etiqueta %}
+                            <tr>
+                                <td class="ps-3 fw-bold font-monospace">{{ al.patrimonio }}</td>
+                                <td>
+                                    {{ al.descricao or 'Bem sem descrição' }}
+                                    {% if al.sala_bem or al.sala %}<span class="chip-sala ms-1">{{ al.sala_bem or al.sala }}</span>{% endif %}
+                                </td>
+                                <td>
+                                    <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25">{{ al.motivo }}</span>
+                                    {% if al.conteudo_lido %}<div class="text-muted font-monospace mt-1" style="font-size: 0.78rem;">Lido: {{ al.conteudo_lido }}</div>{% endif %}
+                                </td>
+                                <td class="text-muted">
+                                    {{ al.operador or 'Coletor' }}
+                                    {% if al.criado_em %}<div style="font-size: 0.75rem;">{{ formatar_data_hora(al.criado_em) }}</div>{% endif %}
+                                </td>
+                                <td class="text-end pe-3 text-nowrap">
+                                    <form action="/etiquetas/resolver/{{ al.id }}" method="POST" class="d-inline">
+                                        <button type="submit" class="btn btn-sm btn-outline-success py-0 px-2">Marcar trocada</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
         {% endif %}
 
@@ -1393,6 +1468,9 @@ HTML_TEMPLATE = """
                                                 <span class="tag-mono">{{ b.epc }}</span>
                                             {% else %}
                                                 <span class="text-muted fst-italic">Sem tag</span>
+                                            {% endif %}
+                                            {% if alertas_por_patrimonio and b.patrimonio in alertas_por_patrimonio %}
+                                                <span class="badge bg-danger ms-1" title="Etiqueta QR sinalizada para troca: {{ alertas_por_patrimonio[b.patrimonio].motivo }}">Trocar QR</span>
                                             {% endif %}
                                         </td>
                                         <td>
@@ -2249,6 +2327,30 @@ HTML_TEMPLATE = """
                 prompt('Copie o endereço do servidor:', texto);
             });
         }
+
+        (function iniciarAutoFechamentoAlertas() {
+            document.querySelectorAll('.alert.alert-dismissible').forEach(function(alerta) {
+                if (alerta.dataset.autoDismiss === 'false') return;
+                if (alerta.querySelector('form, button:not(.btn-close), a.btn')) return;
+                const padraoMs = (alerta.classList.contains('alert-danger') || alerta.classList.contains('alert-warning')) ? 12000 : 10000;
+                const duracaoMs = parseInt(alerta.dataset.autoDismissMs || String(padraoMs), 10);
+                let timerId = null;
+                const fechar = function() {
+                    if (typeof bootstrap !== 'undefined' && bootstrap.Alert) {
+                        bootstrap.Alert.getOrCreateInstance(alerta).close();
+                    } else {
+                        alerta.remove();
+                    }
+                };
+                const agendar = function() {
+                    clearTimeout(timerId);
+                    timerId = setTimeout(fechar, duracaoMs);
+                };
+                alerta.addEventListener('mouseenter', function() { clearTimeout(timerId); });
+                alerta.addEventListener('mouseleave', agendar);
+                agendar();
+            });
+        })();
     </script>
 </body>
 </html>
@@ -3029,6 +3131,30 @@ HTML_SALAS_TEMPLATE = """
         }
 
         restaurarRascunhoSala();
+
+        (function iniciarAutoFechamentoAlertas() {
+            document.querySelectorAll('.alert.alert-dismissible').forEach(function(alerta) {
+                if (alerta.dataset.autoDismiss === 'false') return;
+                if (alerta.querySelector('form, button:not(.btn-close), a.btn')) return;
+                const padraoMs = (alerta.classList.contains('alert-danger') || alerta.classList.contains('alert-warning')) ? 12000 : 10000;
+                const duracaoMs = parseInt(alerta.dataset.autoDismissMs || String(padraoMs), 10);
+                let timerId = null;
+                const fechar = function() {
+                    if (typeof bootstrap !== 'undefined' && bootstrap.Alert) {
+                        bootstrap.Alert.getOrCreateInstance(alerta).close();
+                    } else {
+                        alerta.remove();
+                    }
+                };
+                const agendar = function() {
+                    clearTimeout(timerId);
+                    timerId = setTimeout(fechar, duracaoMs);
+                };
+                alerta.addEventListener('mouseenter', function() { clearTimeout(timerId); });
+                alerta.addEventListener('mouseleave', agendar);
+                agendar();
+            });
+        })();
     </script>
 </body>
 </html>
@@ -4091,6 +4217,9 @@ HTML_RELATORIO_TEMPLATE = """
                                     {% else %}
                                     <span class="text-muted fst-italic">Sem tag</span>
                                     {% endif %}
+                                    {% if alertas_etiqueta_por_pat and b.patrimonio in alertas_etiqueta_por_pat %}
+                                    <span class="badge bg-danger ms-1" title="Etiqueta QR sinalizada para troca: {{ alertas_etiqueta_por_pat[b.patrimonio].motivo }}">Trocar QR</span>
+                                    {% endif %}
                                 </td>
                                 <td>
                                     {% if b.sala_esperada %}<span class="chip-sala">{{ b.sala_esperada }}</span>{% else %}<span class="chip-alerta">Sem sala</span>{% endif %}
@@ -4508,6 +4637,30 @@ HTML_RELATORIO_TEMPLATE = """
         }
         setInterval(atualizarStatusColetor, 3000);
         atualizarStatusColetor();
+
+        (function iniciarAutoFechamentoAlertas() {
+            document.querySelectorAll('.alert.alert-dismissible').forEach(function(alerta) {
+                if (alerta.dataset.autoDismiss === 'false') return;
+                if (alerta.querySelector('form, button:not(.btn-close), a.btn')) return;
+                const padraoMs = (alerta.classList.contains('alert-danger') || alerta.classList.contains('alert-warning')) ? 12000 : 10000;
+                const duracaoMs = parseInt(alerta.dataset.autoDismissMs || String(padraoMs), 10);
+                let timerId = null;
+                const fechar = function() {
+                    if (typeof bootstrap !== 'undefined' && bootstrap.Alert) {
+                        bootstrap.Alert.getOrCreateInstance(alerta).close();
+                    } else {
+                        alerta.remove();
+                    }
+                };
+                const agendar = function() {
+                    clearTimeout(timerId);
+                    timerId = setTimeout(fechar, duracaoMs);
+                };
+                alerta.addEventListener('mouseenter', function() { clearTimeout(timerId); });
+                alerta.addEventListener('mouseleave', agendar);
+                agendar();
+            });
+        })();
     </script>
 </body>
 </html>
@@ -4605,6 +4758,16 @@ def gerenciar_bens():
             "editando": "1" if request.args.get("conflito_editando") == "1" else "0",
         }
 
+    alertas_etiqueta = con.execute(
+        "SELECT a.*, b.descricao, s.nome AS sala_bem "
+        "FROM alerta_etiqueta a "
+        "LEFT JOIN bem b ON b.patrimonio = a.patrimonio "
+        "LEFT JOIN sala s ON s.id = b.sala_esperada_id "
+        "WHERE a.resolvido = 0 "
+        "ORDER BY a.criado_em DESC"
+    ).fetchall()
+    alertas_por_patrimonio = {a["patrimonio"]: a for a in alertas_etiqueta}
+
     return render_template_string(
         HTML_TEMPLATE,
         bens=bens,
@@ -4615,6 +4778,8 @@ def gerenciar_bens():
         tipo_msg=tipo_msg,
         conflito=conflito,
         bem_etiqueta=bem_etiqueta,
+        alertas_etiqueta=alertas_etiqueta,
+        alertas_por_patrimonio=alertas_por_patrimonio,
     )
 
 
@@ -4708,6 +4873,13 @@ def cadastrar_bem():
                 "WHERE patrimonio = ?",
                 (descricao, sala_id, epc, metalico, patrimonio),
             )
+            epc_anterior = (bem_existente["epc"] or "").strip().upper() if bem_existente else ""
+            if epc and epc != epc_anterior:
+                con.execute(
+                    "UPDATE alerta_etiqueta SET resolvido = 1, resolvido_em = ? "
+                    "WHERE patrimonio = ? AND resolvido = 0",
+                    (datetime.now().isoformat(timespec="seconds"), patrimonio),
+                )
         else:
             con.execute(
                 "INSERT INTO bem (patrimonio, descricao, sala_esperada_id, epc, metalico, importado_em) "
@@ -4760,25 +4932,49 @@ def listar_salas():
     )
 
 
+def _unidade_canonica(con, unidade):
+    """Retorna a grafia já cadastrada da unidade (ignorando maiúsculas/minúsculas)."""
+    texto = (unidade or "").strip()
+    if not texto:
+        return texto
+    row = con.execute(
+        "SELECT unidade FROM sala WHERE LOWER(unidade) = LOWER(?) LIMIT 1",
+        (texto,),
+    ).fetchone()
+    return row["unidade"] if row else texto
+
+
 @app.route("/salas/cadastrar", methods=["POST"])
 def cadastrar_sala():
-    """Cadastra uma nova sala no banco de dados."""
+    """Cadastra uma nova sala no banco de dados (case-insensitive para sala e unidade)."""
     nome = request.form.get("nome", "").strip()
     unidade = request.form.get("unidade", "").strip() or "UFAL"
     if not nome:
         return redirect(url_for("listar_salas", msg="O nome da sala é obrigatório.", tipo="danger"))
 
     con = get_db()
+    existente = con.execute(
+        "SELECT id, nome, unidade FROM sala WHERE LOWER(unidade) = LOWER(?) AND LOWER(nome) = LOWER(?)",
+        (unidade, nome),
+    ).fetchone()
+    if existente:
+        return redirect(url_for(
+            "listar_salas",
+            msg=f"A sala '{existente['nome']}' já está cadastrada na unidade {existente['unidade']}.",
+            tipo="warning",
+        ))
+
+    unidade_final = _unidade_canonica(con, unidade)
     try:
         con.execute(
             "INSERT INTO sala (unidade, nome) VALUES (?, ?)",
-            (unidade, nome),
+            (unidade_final, nome),
         )
         con.commit()
     except sqlite3.IntegrityError:
-        return redirect(url_for("listar_salas", msg=f"A sala '{nome}' já está cadastrada na unidade {unidade}.", tipo="warning"))
+        return redirect(url_for("listar_salas", msg=f"A sala '{nome}' já está cadastrada na unidade {unidade_final}.", tipo="warning"))
 
-    return redirect(url_for("listar_salas", msg=f"Sala '{nome}' cadastrada com sucesso!", tipo="success"))
+    return redirect(url_for("listar_salas", msg=f"Sala '{nome}' cadastrada com sucesso na unidade {unidade_final}!", tipo="success"))
 
 
 @app.route("/salas/excluir/<int:sala_id>", methods=["POST"])
@@ -4968,6 +5164,13 @@ def ver_relatorio():
     msg = request.args.get("msg")
     tipo_msg = request.args.get("tipo", "info")
 
+    alertas_etiqueta_por_pat = {
+        a["patrimonio"]: a
+        for a in con.execute(
+            "SELECT * FROM alerta_etiqueta WHERE resolvido = 0 ORDER BY criado_em DESC"
+        ).fetchall()
+    }
+
     return render_template_string(
         HTML_RELATORIO_TEMPLATE,
         sessoes=sessoes,
@@ -4986,6 +5189,7 @@ def ver_relatorio():
         pct_localizados=pct_localizados,
         resumo_metodos=resumo_metodos,
         resumo_tempo_custo=resumo_tempo_custo,
+        alertas_etiqueta_por_pat=alertas_etiqueta_por_pat,
         ip_local=ip_local,
         token_conexao=gerar_token_conexao(ip_local),
         mensagem=msg,
@@ -5028,7 +5232,9 @@ def importar_csv_offline():
                 if "-" in resultado.identificador:
                     sessao_id_detectada = resultado.identificador.split("-")[0]
         except Exception as e:
-            erros.append(f"{f.filename}: {e}")
+            texto_erro = str(e)
+            prefixo = f"{Path(f.filename).name}:"
+            erros.append(texto_erro if texto_erro.startswith(prefixo) else f"{f.filename}: {texto_erro}")
         finally:
             try:
                 temp_path.unlink()
@@ -5306,13 +5512,13 @@ def api_bens():
     # "Almoxarifado". Unidade desconhecida (digitada no coletor) cai no filtro antigo,
     # só pelo nome, para o coletor não ficar sem lista de bens.
     unidade_conhecida = bool(unidade_filtro) and con.execute(
-        "SELECT 1 FROM sala WHERE unidade = ? LIMIT 1", (unidade_filtro,)
+        "SELECT 1 FROM sala WHERE LOWER(unidade) = LOWER(?) LIMIT 1", (unidade_filtro,)
     ).fetchone() is not None
     if sala_filtro and unidade_conhecida:
         bens = con.execute(
             "SELECT b.patrimonio, b.descricao, b.epc, b.metalico, s.nome AS sala, s.unidade "
             "FROM bem b JOIN sala s ON s.id = b.sala_esperada_id "
-            "WHERE LOWER(s.nome) = LOWER(?) AND s.unidade = ? "
+            "WHERE LOWER(s.nome) = LOWER(?) AND LOWER(s.unidade) = LOWER(?) "
             "ORDER BY b.patrimonio",
             (sala_filtro, unidade_filtro),
         ).fetchall()
@@ -5437,25 +5643,27 @@ def api_sincronizar():
     # nome desconhecido na unidade → 409 e nada é gravado no banco. Sem criação
     # silenciosa de salas por sincronização (a sala se cadastra na web).
     sala_nome = varredura_info.get("sala", "").strip()
-    unidade = sessao_info.get("unidade", "UFAL")
+    unidade = (sessao_info.get("unidade") or "UFAL").strip() or "UFAL"
+    unidade_final = _unidade_canonica(con, unidade)
     sala_id = None
     if sala_nome:
         s_row = con.execute(
-            "SELECT id FROM sala WHERE LOWER(nome) = LOWER(?) AND unidade = ?",
+            "SELECT id, unidade FROM sala WHERE LOWER(nome) = LOWER(?) AND LOWER(unidade) = LOWER(?)",
             (sala_nome, unidade),
         ).fetchone()
         if s_row is None:
             salas = con.execute(
-                "SELECT nome FROM sala WHERE unidade = ? ORDER BY nome",
+                "SELECT nome FROM sala WHERE LOWER(unidade) = LOWER(?) ORDER BY nome",
                 (unidade,),
             ).fetchall()
             return jsonify({
                 "status": "sala_desconhecida",
                 "sala": sala_nome,
-                "unidade": unidade,
+                "unidade": unidade_final,
                 "salas": [r["nome"] for r in salas],
             }), 409
         sala_id = s_row["id"]
+        unidade_final = s_row["unidade"]
 
     # 2. Atualiza/Cria Sessão
     if sessao_info.get("id"):
@@ -5487,7 +5695,7 @@ def api_sincronizar():
             "  n_varreduras = COALESCE(excluded.n_varreduras, sessao.n_varreduras)",
             (
                 sessao_info["id"],
-                sessao_info.get("unidade", "UFAL"),
+                unidade_final,
                 sessao_info.get("operador", "Operador"),
                 sessao_info.get("inicio"),
                 fim_val,
@@ -5627,7 +5835,7 @@ def encerrar_sessao_api():
 
 @app.route("/api/salas", methods=["POST"])
 def api_cadastrar_sala():
-    """Cria uma sala no PC (usado pelo app quando a coletora aponta uma sala desconhecida)."""
+    """Cria uma sala no PC (case-insensitive para sala e unidade)."""
     dados = request.get_json(force=True, silent=True) or {}
     nome = (dados.get("nome") or "").strip()
     unidade = (dados.get("unidade") or "UFAL").strip() or "UFAL"
@@ -5635,7 +5843,7 @@ def api_cadastrar_sala():
         return jsonify({"erro": "nome é obrigatório"}), 400
     con = get_db()
     existente = con.execute(
-        "SELECT id, nome, unidade FROM sala WHERE unidade = ? AND LOWER(nome) = LOWER(?)",
+        "SELECT id, nome, unidade FROM sala WHERE LOWER(unidade) = LOWER(?) AND LOWER(nome) = LOWER(?)",
         (unidade, nome),
     ).fetchone()
     if existente:
@@ -5643,15 +5851,103 @@ def api_cadastrar_sala():
             "status": "ja_existia",
             "sala": {"id": existente["id"], "nome": existente["nome"], "unidade": existente["unidade"]},
         }), 200
+    unidade_final = _unidade_canonica(con, unidade)
     cur = con.execute(
         "INSERT INTO sala (unidade, nome) VALUES (?, ?)",
-        (unidade, nome),
+        (unidade_final, nome),
     )
     con.commit()
     return jsonify({
         "status": "sucesso",
-        "sala": {"id": cur.lastrowid, "nome": nome, "unidade": unidade},
+        "sala": {"id": cur.lastrowid, "nome": nome, "unidade": unidade_final},
     }), 201
+
+
+@app.route("/api/etiquetas/problema", methods=["POST"])
+def api_registrar_problema_etiqueta():
+    """Registra um alerta de etiqueta QR errada/danificada enviada pelo coletor."""
+    dados = request.get_json(force=True, silent=True) or {}
+    patrimonio = (dados.get("patrimonio") or "").strip()
+    motivo = (dados.get("motivo") or "QR incompatível com o bem").strip()
+    if not patrimonio:
+        return jsonify({"erro": "patrimonio é obrigatório"}), 400
+
+    registrar_contato_coletor("alerta-etiqueta")
+    con = get_db()
+    agora = (dados.get("timestamp") or "").strip() or datetime.now().isoformat(timespec="seconds")
+    sessao_id = (dados.get("sessao_id") or "").strip() or None
+    sala = (dados.get("sala") or "").strip() or None
+    operador = (dados.get("operador") or "").strip() or None
+    epc_esperado = (dados.get("epc_esperado") or "").strip().upper() or None
+    conteudo_lido = (dados.get("conteudo_lido") or "").strip() or None
+
+    existente = con.execute(
+        "SELECT id FROM alerta_etiqueta WHERE patrimonio = ? AND resolvido = 0 LIMIT 1",
+        (patrimonio,),
+    ).fetchone()
+    if existente:
+        con.execute(
+            "UPDATE alerta_etiqueta SET sessao_id = ?, sala = ?, operador = ?, "
+            "epc_esperado = ?, conteudo_lido = ?, motivo = ?, criado_em = ? "
+            "WHERE id = ?",
+            (sessao_id, sala, operador, epc_esperado, conteudo_lido, motivo, agora, existente["id"]),
+        )
+        con.commit()
+        return jsonify({
+            "status": "atualizado",
+            "id": existente["id"],
+            "patrimonio": patrimonio,
+        }), 200
+
+    cur = con.execute(
+        "INSERT INTO alerta_etiqueta "
+        "(patrimonio, sessao_id, sala, operador, epc_esperado, conteudo_lido, motivo, criado_em, resolvido) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        (patrimonio, sessao_id, sala, operador, epc_esperado, conteudo_lido, motivo, agora),
+    )
+    con.commit()
+    return jsonify({
+        "status": "sucesso",
+        "id": cur.lastrowid,
+        "patrimonio": patrimonio,
+    }), 201
+
+
+@app.route("/api/etiquetas/problemas", methods=["GET"])
+def api_listar_problemas_etiqueta():
+    """Lista alertas de etiqueta ainda não resolvidos."""
+    con = get_db()
+    rows = con.execute(
+        "SELECT a.*, b.descricao, s.nome AS sala_bem "
+        "FROM alerta_etiqueta a "
+        "LEFT JOIN bem b ON b.patrimonio = a.patrimonio "
+        "LEFT JOIN sala s ON s.id = b.sala_esperada_id "
+        "WHERE a.resolvido = 0 "
+        "ORDER BY a.criado_em DESC"
+    ).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.route("/etiquetas/resolver/<int:alerta_id>", methods=["POST"])
+def resolver_alerta_etiqueta(alerta_id):
+    """Marca um alerta de etiqueta QR como resolvido (troca concluída)."""
+    con = get_db()
+    alerta = con.execute(
+        "SELECT id, patrimonio FROM alerta_etiqueta WHERE id = ?", (alerta_id,)
+    ).fetchone()
+    if not alerta:
+        return redirect(url_for("gerenciar_bens", msg="Alerta de etiqueta não encontrado.", tipo="warning"))
+
+    con.execute(
+        "UPDATE alerta_etiqueta SET resolvido = 1, resolvido_em = ? WHERE id = ?",
+        (datetime.now().isoformat(timespec="seconds"), alerta_id),
+    )
+    con.commit()
+    return redirect(url_for(
+        "gerenciar_bens",
+        msg=f"Etiqueta do bem {alerta['patrimonio']} marcada como trocada/resolvida.",
+        tipo="success",
+    ))
 
 
 def iniciar_servidor(porta=5000):

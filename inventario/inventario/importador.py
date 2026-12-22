@@ -66,42 +66,57 @@ def importar_arquivo(caminho, conexao, pasta_brutos=None):
     return resultado
 
 
+def _unidade_canonica(conexao, unidade):
+    """Devolve a grafia ja cadastrada da unidade (case-insensitive), se existir."""
+    texto = (unidade or "").strip()
+    if not texto:
+        return texto
+    row = conexao.execute(
+        "SELECT unidade FROM sala WHERE LOWER(unidade) = LOWER(?) LIMIT 1",
+        (texto,),
+    ).fetchone()
+    return row["unidade"] if row else texto
+
+
 def _importar_varredura(caminho, conexao):
     arquivo = leitor_csv.ler_varredura(caminho)
     sala = None
     if arquivo.sala:
         sala = conexao.execute(
-            "SELECT s.id, s.nome FROM sala s "
-            "WHERE LOWER(s.nome) = LOWER(?) AND s.unidade = ?",
+            "SELECT s.id, s.nome, s.unidade FROM sala s "
+            "WHERE LOWER(s.nome) = LOWER(?) AND LOWER(s.unidade) = LOWER(?)",
             (arquivo.sala, arquivo.unidade),
         ).fetchone()
         if not sala:
-            sala = conexao.execute(
-                "SELECT s.id, s.nome FROM sala s WHERE LOWER(s.nome) = LOWER(?)",
-                (arquivo.sala,),
-            ).fetchone()
-        if not sala:
-            conexao.execute(
-                "INSERT INTO sala (unidade, nome) VALUES (?, ?) "
-                "ON CONFLICT(unidade, nome) DO NOTHING",
-                (arquivo.unidade, arquivo.sala),
+            salas_unidade = [
+                r["nome"]
+                for r in conexao.execute(
+                    "SELECT nome FROM sala WHERE LOWER(unidade) = LOWER(?) ORDER BY nome",
+                    (arquivo.unidade,),
+                ).fetchall()
+            ]
+            dica = (
+                f" Salas cadastradas em '{arquivo.unidade}': {', '.join(salas_unidade)}."
+                if salas_unidade else
+                f" Nenhuma sala cadastrada para a unidade '{arquivo.unidade}'."
             )
-            sala = conexao.execute(
-                "SELECT s.id, s.nome FROM sala s "
-                "WHERE LOWER(s.nome) = LOWER(?) AND s.unidade = ?",
-                (arquivo.sala, arquivo.unidade),
-            ).fetchone()
+            raise ArquivoInvalido(
+                f"{caminho.name}: sala '{arquivo.sala}' nao esta cadastrada na unidade "
+                f"'{arquivo.unidade}'. Cadastre a sala antes de importar.{dica}"
+            )
     if not sala and arquivo.epc_referencia:
         sala = conexao.execute(
-            "SELECT s.id, s.nome FROM tag_referencia t "
+            "SELECT s.id, s.nome, s.unidade FROM tag_referencia t "
             "JOIN sala s ON s.id = t.sala_id "
-            "WHERE t.epc = ? AND s.unidade = ?",
+            "WHERE t.epc = ? AND LOWER(s.unidade) = LOWER(?)",
             (arquivo.epc_referencia, arquivo.unidade),
         ).fetchone()
 
     ja_existia = conexao.execute(
         "SELECT 1 FROM varredura WHERE id = ?", (arquivo.varredura_id,)
     ).fetchone() is not None
+
+    unidade_sessao = sala["unidade"] if sala else _unidade_canonica(conexao, arquivo.unidade)
 
     # A sessao pode ainda nao ter sido importada: o aplicativo so exporta o
     # arquivo de sessao no encerramento. O proprio arquivo de leituras carrega
@@ -111,7 +126,7 @@ def _importar_varredura(caminho, conexao):
         "INSERT INTO sessao (id, unidade, operador) VALUES (?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET unidade = excluded.unidade, "
         "operador = excluded.operador",
-        (arquivo.sessao_id, arquivo.unidade, arquivo.operador),
+        (arquivo.sessao_id, unidade_sessao, arquivo.operador),
     )
 
     conexao.execute(
@@ -236,6 +251,7 @@ def _importar_sessao(caminho, conexao):
     ).fetchone()
     reimportado = ja_existia is not None and ja_existia["inicio"] is not None
 
+    unidade_sessao = _unidade_canonica(conexao, arquivo.unidade)
     conexao.execute(
         "INSERT INTO sessao (id, unidade, operador, inicio, fim, duracao_s, n_varreduras) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -244,7 +260,7 @@ def _importar_sessao(caminho, conexao):
         "  inicio = excluded.inicio, fim = excluded.fim, "
         "  duracao_s = excluded.duracao_s, n_varreduras = excluded.n_varreduras",
         (
-            arquivo.sessao_id, arquivo.unidade, arquivo.operador,
+            arquivo.sessao_id, unidade_sessao, arquivo.operador,
             arquivo.inicio, arquivo.fim, arquivo.duracao_s, arquivo.n_varreduras,
         ),
     )

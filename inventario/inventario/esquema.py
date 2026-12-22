@@ -84,10 +84,25 @@ CREATE TABLE IF NOT EXISTS bem (
     importado_em      TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS alerta_etiqueta (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    patrimonio     TEXT NOT NULL,
+    sessao_id      TEXT,
+    sala           TEXT,
+    operador       TEXT,
+    epc_esperado   TEXT,
+    conteudo_lido  TEXT,
+    motivo         TEXT NOT NULL,
+    criado_em      TEXT NOT NULL,
+    resolvido      INTEGER NOT NULL DEFAULT 0,
+    resolvido_em   TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_leitura_epc ON leitura(epc);
 CREATE INDEX IF NOT EXISTS idx_varredura_sessao ON varredura(sessao_id);
 CREATE INDEX IF NOT EXISTS idx_tag_sala ON tag_referencia(sala_id);
 CREATE INDEX IF NOT EXISTS idx_bem_sala ON bem(sala_esperada_id);
+CREATE INDEX IF NOT EXISTS idx_alerta_etiqueta_pat ON alerta_etiqueta(patrimonio, resolvido);
 """
 
 
