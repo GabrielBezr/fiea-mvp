@@ -127,9 +127,7 @@ fiea-mvp/
 │   │   │   ├── TagsSalaActivity.java      # Pendências: conferência e resolução (QR, manual, faltante)
 │   │   │   ├── EtiquetagemActivity.java   # Vínculo EPC ↔ patrimônio e ponte de rádio de baixa potência
 │   │   │   └── utils/SyncManager.java     # Gerenciador de sincronização REST e cache offline
-│   │   ├── src/main/res/                  # Telas (layouts) e identidade visual FIEA (cores, estilos, ícones)
-│   │   └── build/outputs/apk/debug/
-│   │       └── FieaColeta_v2.5.<aaaaMMddHHmm>.apk   # APK compilado e pronto para uso
+│   │   └── src/main/res/                  # Telas (layouts) e identidade visual FIEA (cores, estilos, ícones)
 │
 ├── inventario/                     # Módulo do Servidor Local e Banco de Dados (Python)
 │   ├── dados/
@@ -163,6 +161,11 @@ fiea-mvp/
 ---
 
 ## Como Operar o Sistema (Passo a Passo)
+
+### Instalação do Aplicativo no Coletor (APK)
+* O APK atualizado do aplicativo **FIEA Coleta** (`br.fiea.mvp.rfid`) é distribuído na aba **Releases** deste repositório no GitHub (os arquivos `.apk` não são versionados no Git).
+* Baixe o arquivo `FieaColeta_v2.5.*.apk` da Release mais recente e instale no coletor Urovo DT50 via cabo USB (`adb install -r <arquivo>.apk`) ou abrindo o arquivo diretamente no aparelho.
+* Para gerar localmente a partir do código-fonte: abra `UHF_Demo/` no Android Studio ou execute `.\gradlew.bat assembleDebug` dentro de `UHF_Demo/`.
 
 ### Passo 1: Cadastro das Salas e Bens (no PC)
 1. Acesse `http://localhost:5000/salas` e cadastre as salas da unidade (ex: `EASY`, `Almoxarifado`, `Lab 1`).
