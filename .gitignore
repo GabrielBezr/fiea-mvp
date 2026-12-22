@@ -11,3 +11,8 @@
 # Arquivos locais do Android Studio
 /.idea/
 *.iml
+
+# APKs compilados (distribuídos via GitHub Releases, não versionados no Git)
+*.apk
+release_apk/
+UHF_Demo/app/release/
